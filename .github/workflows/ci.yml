@@ -1,0 +1,40 @@
+name: A0
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare tools
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-ci.txt
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Check formatting and types
+        run: |
+          ruff format --check src tests
+          ruff check src tests
+          mypy
+      - name: Build and exercise the wheel
+        run: |
+          python -m build --no-isolation
+          python -m pip install --no-index --no-deps dist/*.whl
+          python -m unittest discover -s tests/unit -v
+      - name: Verify playbook and fixed point
+        run: |
+          ansible-playbook -i localhost, --syntax-check ansible/install.yml
+          ansible-lint --offline ansible/install.yml
+          python tests/integration/bootstrap.py dist/*.whl

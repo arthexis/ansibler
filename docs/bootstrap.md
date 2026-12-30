@@ -1,0 +1,55 @@
+# Bootstrap boundary and contributor checks
+
+The trusted seed is the Python package, build metadata and the two literal
+resources in `src/ansibler/templates/v1/`. The install playbook is both
+a seed resource and a checked-in generated example. It installs a trusted
+local wheel into a dedicated venv via ansible.builtin.pip. It never runs
+the generator. The generator copies package resources as bytes and never
+runs Ansible, interprets Jinja or installs packages.
+
+1. Build the wheel and source distribution from the seed.
+2. Run the committed playbook on a disposable local target.
+3. Use that target's absolute CLI entry point to generate a fresh project.
+4. Compare the complete generated tree with the tracked `ansible/` tree.
+   Regenerate twice. Paths, contents, inode numbers and modification times
+   must stay unchanged.
+
+This is a finite fixed point. For the first bootstrap without a committed
+example, run the same playbook directly from the v1 resource directory.
+When changing the seed, build in a clean tree and generate into a new
+temporary directory. Review the diff against `ansible/` before integrating
+the new example. Never hand-edit the example as a second template.
+
+A0 keeps a flat `ansible/install.yml` because there is one standalone
+playbook. The checked-in example serves as the passing fixture and golden
+tree. Service declarations, shared collections, roles, migration hooks
+and a general rule engine are deferred.
+
+## Run the checks
+
+From the checkout with the README build environment activated and
+one wheel in dist, run the following commands.
+
+```sh
+python -m pip install --no-index --no-deps dist/*.whl
+ruff format --check src tests
+ruff check src tests
+mypy
+python -m unittest discover -s tests/unit -v
+ansible-playbook -i localhost, --syntax-check ansible/install.yml
+ansible-lint --offline ansible/install.yml
+python tests/integration/bootstrap.py dist/*.whl
+```
+
+The integration test first exercises a rejected symlink target. It then
+installs twice, requires zero Ansible changes on the second pass and
+verifies the fixed point outside the checkout. Run it without Python
+optimization so its assertions are enabled.
+
+## Scaffold diagnostics v1
+
+The JSON output includes a template revision and ordered files.
+`INIT001` marks a missing output and `INIT002` a collision, including
+a symlink, a multi-link file, a non-regular file or changed bytes.
+Matching and created outputs have a null rule ID. Treat a conflict at
+the directory itself as blocking the whole scaffold.
