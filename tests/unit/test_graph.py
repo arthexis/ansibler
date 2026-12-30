@@ -32,6 +32,8 @@ class GraphTests(unittest.TestCase):
         )
         docs = {a.path: a for a in result.artifacts}
         site = docs["site.yml"]
+        self.assertEqual(site.edges[4].context[-1].keyword, "rescue")
+        self.assertEqual(site.edges[5].context[-1].keyword, "always")
         self.assertEqual(
             [e.target for e in site.edges],
             [
@@ -83,6 +85,73 @@ class GraphTests(unittest.TestCase):
             ],
         )
         self.assertEqual([d.rule for d in graph.diagnostics], ["GRAPH004"])
+
+    def test_execution_context(self) -> None:
+        graph = self.graph(
+            {
+                "site.yml": """- hosts: localhost
+  tags: setup
+  roles:
+    - role: demo
+      when: enabled
+    - role: "{{ role_name }}"
+      when: "{{ selected }}"
+  tasks:
+    - when: active
+      block:
+        - import_tasks: tasks/shared.yml
+        - debug: msg=ok
+          delegate_to: "{{ peer }}"
+          loop: "{{ items }}"
+          notify: reload
+    - import_tasks: tasks/shared.yml
+    - debug: msg=ok
+      with_items: [1, 2]
+  handlers:
+    - debug: msg=ready
+      listen: reload
+""",
+                "tasks/shared.yml": "- debug: msg=shared",
+                "roles/demo/tasks/main.yml": "- debug: msg=role",
+            }
+        )
+        self.assertTrue(
+            all(d.level == "unverified" for d in graph.diagnostics), graph.diagnostics
+        )
+        self.assertEqual(
+            [d.span.line for d in graph.diagnostics if d.rule == "TASK003"],
+            [2, 5, 7, 9, 13, 14, 15, 18, 21],
+        )
+        docs = {a.path: a for a in graph.artifacts}
+        site = docs["site.yml"]
+        self.assertEqual(
+            [[m.keyword for m in e.context] for e in site.edges],
+            [["tags", "when"], ["tags", "when"], ["tags", "when"], ["tags"]],
+        )
+        self.assertIsNone(site.edges[1].target)
+        self.assertEqual(site.edges[2].context, site.tasks[0].context)
+        self.assertEqual(
+            [m.keyword for m in site.tasks[1].context],
+            ["tags", "when", "delegate_to", "loop", "notify"],
+        )
+        self.assertEqual(docs["tasks/shared.yml"].tasks[0].context, ())
+        self.assertEqual(site.tasks[-1].context[1].keyword, "listen")
+
+    def test_metadata_requires_mapping(self) -> None:
+        for value in ("- demo", "demo", "null"):
+            with self.subTest(value=value):
+                result = self.graph({"roles/demo/meta/main.yml": value})
+                self.assertEqual([d.rule for d in result.diagnostics], ["YAML001"])
+
+    def test_import_attributes(self) -> None:
+        sources = {
+            "site.yml": "- ansible.builtin.import_playbook: base.yml\n  vars: {test_value: ok}",
+            "base.yml": "- hosts: localhost\n  tasks: []",
+        }
+        self.assertEqual(self.graph(sources).diagnostics, ())
+        sources["site.yml"] = "- import_playbook: base.yml\n  taskss: []"
+        (issue,) = self.graph(sources).diagnostics
+        self.assertEqual((issue.rule, issue.span), ("YAML001", Span("site.yml", 2, 3, 9)))
 
     def test_cycle_and_missing(self) -> None:
         result = self.graph(

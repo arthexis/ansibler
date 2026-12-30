@@ -26,6 +26,15 @@ class Diagnostic:
 
 
 @dataclass(frozen=True)
+class Modifier:
+    span: Span
+    keyword: str
+
+
+type Context = tuple[Modifier, ...]
+
+
+@dataclass(frozen=True)
 class Task:
     span: Span
     section: str
@@ -33,6 +42,7 @@ class Task:
     original: str
     arguments_json: str = field(repr=False)
     templated: bool
+    context: Context
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,7 @@ class Edge:
     span: Span
     operation: str
     target: str | None
+    context: Context
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,11 @@ the tree are unsupported. Imports only link to discovered artifacts.
   mode with ruamel.yaml 0.19.1 and Ansible Lint Task.normalized_task
   with ansible-core 2.19.5. Action validation must stay disabled to
   avoid loading plugins. Upgrade the pins, hashes and boundary tests
-  together. These Python APIs can change between upstream releases.
+  together. These pins provide a lab baseline. Before onboarding the
+  first consumer, run the adapter fixtures, syntax checks and installed
+  self-check against a maintained ansible-core and Ansible Lint pair
+  on the controller. No managed node upgrade is required.
+  These Python APIs can change between upstream releases.
 * One parse per file yields immutable artifacts, tasks and reference
   edges. Task arguments are stored as canonical JSON internally.
   Preserve the original spelling and the upstream normalized action.
@@ -26,6 +30,13 @@ the tree are unsupported. Imports only link to discovered artifacts.
   section. Handler execution and notification timing remain unknown.
   Collection search paths, implicit fallbacks, arbitrary layouts and
   extensionless files are outside this subset.
+* A linked edge proves only a source reference. Carry the incoming edge
+  context along each traversal path. Shared target artifacts stay independent
+  of callers. Tasks and edges retain modifier names and locations from plays,
+  blocks, roles and tasks. Handler, rescue and always paths carry markers.
+  An empty context never proves execution. TASK003 reports each recognized
+  execution modifier once at its declaration, including literal settings
+  and bare conditions. No control flow or privilege inference is performed.
 * Variables, inventory YAML and declarations are classified by path
   and parsed for structure only. No variable precedence, expression
   evaluation, argument contracts, phase rules or runtime checks.
@@ -56,7 +67,7 @@ No task arguments or parser exception text are printed.
 | GRAPH000/001/003 | No YAML, invalid reference or missing static target |
 | GRAPH004/005/006 | Cycle, ambiguous role entry or incompatible target kind |
 | PATH001, LIMIT001 | Unsafe path or oversized file |
-| GRAPH002, TASK002, YAML003 | Dynamic include or reference, templated action or arguments, encrypted file |
+| GRAPH002, TASK002, TASK003, YAML003 | Dynamic include or reference, templated action or arguments, execution modifier, encrypted file |
 
 The last row is `unverified` even for includes with literal filenames.
 Exit 0 means no structural errors. Inspect the unverified count before

@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from ansible.playbook.block import Block  # type: ignore[import-untyped]
 from ansible.playbook.play import Play  # type: ignore[import-untyped]
+from ansible.playbook.playbook_include import PlaybookInclude  # type: ignore[import-untyped]
 from ansiblelint.config import options
 from ansiblelint.constants import LINE_NUMBER_KEY
 from ansiblelint.utils import Task as LintTask
@@ -16,9 +17,14 @@ from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import MarkedYAMLError
 from ruamel.yaml.events import AliasEvent
 
-from .model import Artifact, Diagnostic, Edge, Kind, Span, Task
+from .model import Artifact, Context, Diagnostic, Edge, Kind, Modifier, Span, Task
 
 PINS = {"ansible-lint": "25.12.0", "ansible-core": "2.19.5", "ruamel.yaml": "0.19.1"}
+PLAY_IMPORTS = (
+    "import_playbook",
+    "ansible.builtin.import_playbook",
+    "ansible.legacy.import_playbook",
+)
 BRANCHES = ("block", "rescue", "always")
 SECTIONS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 IMPORTS = ("import_tasks", "include_tasks", "import_role", "include_role")
@@ -70,9 +76,7 @@ def _kind(path: str, data: Any) -> Kind:
     if isinstance(data, dict) and p.stem in ("release", "declaration", "ansibler", ".ansibler"):
         return "declaration"
     if isinstance(data, list) and data and isinstance(data[0], dict):
-        if not set(data[0]).intersection(
-            (*SECTIONS, "hosts", "roles", "import_playbook", "ansible.builtin.import_playbook")
-        ):
+        if not set(data[0]).intersection((*SECTIONS, "hosts", "roles", *PLAY_IMPORTS)):
             return "tasks"
     return "playbook"
 
@@ -86,6 +90,17 @@ def _position(path: str, raw: Any, key: str) -> Span:
     return Span(path, line + 1, col + 1, col + 1 + len(key))
 
 
+MODIFIERS = frozenset(
+    """
+    when until retries delay loop loop_control delegate_to delegate_facts local_action
+    listen notify tags run_once check_mode changed_when failed_when ignore_errors
+    ignore_unreachable any_errors_fatal async poll throttle serial strategy environment
+    become become_user become_method become_flags remote_user connection module_defaults
+    force_handlers max_fail_percentage timeout become_exe port order
+""".split()
+)
+
+
 class _Reader:
     def __init__(self, path: str, diagnostics: list[Diagnostic]) -> None:
         self.path = path
@@ -93,52 +108,85 @@ class _Reader:
         self.tasks: list[Task] = []
         self.edges: list[Edge] = []
 
-    def reference(self, span: Span, op: str, value: object) -> None:
+    def context(self, raw: Any, inherited: Context) -> Context:
+        # Record a modifier once at its declaration, even for bare expressions.
+        local = []
+        for key in raw:
+            if not isinstance(key, str):
+                raise ValueError
+            if (
+                key in MODIFIERS
+                or key.startswith("with_")
+                or (key == "hosts" and _dynamic(str(raw[key])))
+            ):
+                span = _position(self.path, raw, key)
+                local.append(Modifier(span, key))
+                self.diagnostics.append(
+                    Diagnostic(
+                        span, "TASK003", "execution modifier not evaluated", "unverified"
+                    )
+                )
+        return inherited + tuple(local)
+
+    def reference(self, span: Span, op: str, value: object, context: Context) -> None:
         if not isinstance(value, str) or not value.strip():
             self.diagnostics.append(
                 Diagnostic(span, "GRAPH001", "expected a literal reference")
             )
         elif op.startswith("include_") or _dynamic(value):
-            self.edges.append(Edge(span, op, None))
+            self.edges.append(Edge(span, op, None, context))
             self.diagnostics.append(
                 Diagnostic(span, "GRAPH002", "dynamic reference", "unverified")
             )
         else:
-            self.edges.append(Edge(span, op, value))
+            self.edges.append(Edge(span, op, value, context))
 
-    def roles(self, values: Any) -> None:
+    def roles(self, values: Any, inherited: Context = ()) -> None:
         if not isinstance(values, list):
             raise ValueError
         for i, role in enumerate(values):
             line, col = cast(Any, values).lc.item(i)
             span = Span(self.path, line + 1, col + 1, col + 2)
             if isinstance(role, dict):
-                self.role(span, "role", role.get("role", role.get("name")), role)
+                self.role(
+                    span,
+                    "role",
+                    role.get("role", role.get("name")),
+                    role,
+                    self.context(role, inherited),
+                )
             else:
-                self.role(span, "role", role, {})
+                self.role(span, "role", role, {}, inherited)
 
-    def role(self, span: Span, op: str, name: object, args: dict[str, Any]) -> None:
+    def role(
+        self, span: Span, op: str, name: object, args: dict[str, Any], context: Context
+    ) -> None:
         if op == "include_role" or not isinstance(name, str) or _dynamic(name):
-            self.reference(span, op, name)
+            self.reference(span, op, name, context)
             return
         if not name or "/" in name or name in (".", ".."):
             self.diagnostics.append(Diagnostic(span, "PATH001", "unsafe role name"))
             return
         for folder in ("tasks", "handlers", "meta"):
             if folder == "meta" or (folder == "handlers" and "handlers_from" not in args):
-                self.edges.append(Edge(span, "optional/" + folder, f"{name}/{folder}/main"))
+                self.edges.append(
+                    Edge(span, "optional/" + folder, f"{name}/{folder}/main", context)
+                )
                 continue
             entry = args.get(folder + "_from", "main")
             if not isinstance(entry, str) or not entry:
                 raise ValueError
-            self.reference(span, op + "/" + folder, f"{name}/{folder}/{entry}")
+            self.reference(span, op + "/" + folder, f"{name}/{folder}/{entry}", context)
 
-    def sequence(self, items: Any, section: str) -> None:
+    def sequence(self, items: Any, section: str, inherited: Context = ()) -> None:
         if not isinstance(items, list):
             raise ValueError
         for raw in items:
             if not isinstance(raw, dict) or not raw or not all(isinstance(k, str) for k in raw):
                 raise ValueError
+            context = self.context(raw, inherited)
+            if section == "handlers":
+                context += (Modifier(_position(self.path, raw, next(iter(raw))), "handlers"),)
             if "block" in raw:
                 if set(raw).difference(Block.fattributes):
                     self.diagnostics.append(
@@ -151,7 +199,12 @@ class _Reader:
                     continue
                 for branch in BRANCHES:
                     if branch in raw:
-                        self.sequence(raw[branch], section + "/" + branch)
+                        branch_context = context
+                        if branch != "block":
+                            branch_context += (
+                                Modifier(_position(self.path, raw, branch), branch),
+                            )
+                        self.sequence(raw[branch], section + "/" + branch, branch_context)
                 continue
             span = _position(self.path, raw, next(iter(raw)))
             try:
@@ -189,7 +242,7 @@ class _Reader:
                 )
                 continue
             dynamic = _dynamic(arguments) or _dynamic(original)
-            self.tasks.append(Task(span, section, op, original, arguments, dynamic))
+            self.tasks.append(Task(span, section, op, original, arguments, dynamic, context))
             if dynamic:
                 self.diagnostics.append(
                     Diagnostic(span, "TASK002", "templated action or arguments", "unverified")
@@ -197,14 +250,18 @@ class _Reader:
             op = op.removeprefix("ansible.legacy.")
             if op in IMPORTS:
                 if op.endswith("_role"):
-                    self.role(span, op, action.get("name"), action)
+                    self.role(span, op, action.get("name"), action, context)
                 else:
-                    self.reference(span, op, action.get("file", action.get("_raw_params")))
+                    self.reference(
+                        span, op, action.get("file", action.get("_raw_params")), context
+                    )
 
     def read(self, data: Any, kind: Kind) -> None:
         if kind in ("tasks", "handlers"):
             self.sequence(data, kind)
-        elif kind == "metadata" and isinstance(data, dict):
+        elif kind == "metadata":
+            if not isinstance(data, dict):
+                raise ValueError
             self.roles(data.get("dependencies", []))
         elif kind == "playbook":
             if not isinstance(data, list):
@@ -212,27 +269,37 @@ class _Reader:
             for play in data:
                 if not isinstance(play, dict):
                     raise ValueError
-                imports = [
-                    k
-                    for k in ("import_playbook", "ansible.builtin.import_playbook")
-                    if k in play
-                ]
+                context = self.context(play, ())
+                imports = [k for k in PLAY_IMPORTS if k in play]
                 if imports:
-                    if len(imports) > 1 or any(
-                        k in play for k in (*SECTIONS, "hosts", "roles")
-                    ):
-                        raise ValueError
+                    invalid = [
+                        key
+                        for key in play
+                        if key != imports[0]
+                        and (key in PLAY_IMPORTS or key not in PlaybookInclude.fattributes)
+                    ]
+                    if invalid:
+                        for key in invalid:
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    _position(self.path, play, key),
+                                    "YAML001",
+                                    "invalid import_playbook attribute",
+                                )
+                            )
+                        continue
                     self.reference(
                         _position(self.path, play, imports[0]),
                         "import_playbook",
                         play[imports[0]],
+                        context,
                     )
                     continue
                 if "hosts" not in play or set(play).difference(Play.fattributes):
                     raise ValueError
-                self.roles(play.get("roles", []))
+                self.roles(play.get("roles", []), context)
                 for section in SECTIONS:
-                    self.sequence(play.get(section, []), section)
+                    self.sequence(play.get(section, []), section, context)
 
 
 def parse(path: str, text: str, diagnostics: list[Diagnostic]) -> Artifact | None:
