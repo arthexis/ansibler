@@ -13,6 +13,13 @@ runs Ansible, interprets Jinja or installs packages.
 4. Compare the complete generated tree with the tracked `ansible/` tree.
    Regenerate twice. Paths, contents, inode numbers and modification times
    must stay unchanged.
+5. Run that generated playbook against a second, fresh private directory.
+   Its installed CLI must produce the same golden tree and pass both
+   no-op checks. Stop after this second generation.
+6. Add local YAML and hook notes to the second project and verify another
+   no-op. Edit the managed playbook and remove its generated README.
+   A conflict must preserve the entire changed tree, including the absence
+   of the README.
 
 This is a finite fixed point. For the first bootstrap without a committed
 example, run the same playbook directly from the v1 resource directory.

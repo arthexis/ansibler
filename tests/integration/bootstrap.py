@@ -22,17 +22,21 @@ def snapshot(tree: Path) -> dict[Path, tuple[bytes, int, int]]:
     return result
 
 
-def verify(wheel: Path, work: Path) -> None:
-    target = work / "private"
+def install_command(source: Path, wheel: Path, target: Path) -> list[str]:
     target.mkdir(mode=0o700)
-    play = [
+    return [
         "ansible-playbook",
         "-i",
         "localhost,",
-        str(ROOT / "ansible/install.yml"),
+        str(source / "ansible/install.yml"),
         "-e",
         json.dumps({"ansibler_target": str(target), "ansibler_wheel": str(wheel)}),
     ]
+
+
+def verify(wheel: Path, work: Path) -> None:
+    target = work / "private"
+    play = install_command(ROOT, wheel, target)
     # Reject a redirected venv even inside a private directory.
     link = target / "venv"
     link.symlink_to(work / "outside")
@@ -46,9 +50,20 @@ def verify(wheel: Path, work: Path) -> None:
     again = subprocess.run(play, cwd=work, check=True, capture_output=True, text=True)
     assert "changed=0" in again.stdout, again.stdout
 
+    first = work / "first"
+    verify_generation(target, first)
+    # One bounded second generation, using the playbook emitted by the first CLI.
+    second_target = work / "second-private"
+    subprocess.run(install_command(first, wheel, second_target), cwd=work, check=True)
+    second = work / "second"
+    verify_generation(second_target, second)
+    verify_customizations(second_target, second)
+
+
+def verify_generation(target: Path, project: Path) -> None:
+    work = project.parent
     cli = str(target / "venv/bin/ansibler")
     subprocess.run([cli, "--version"], cwd=work, check=True)
-    project = work / "fresh"
     project.mkdir()
     write = [cli, "init", str(project), "--write", "--json"]
     subprocess.run(write, cwd=work, check=True)
@@ -67,6 +82,32 @@ def verify(wheel: Path, work: Path) -> None:
         check=True,
         cwd=project,
     )
+
+
+def verify_customizations(target: Path, project: Path) -> None:
+    managed = project / "ansible"
+    (managed / "custom.yml").write_text("---\nlocal_option: true\n")
+    hooks = managed / "hooks"
+    hooks.mkdir()
+    (hooks / "notes.md").write_text("Keep these local instructions.\n")
+    write = [str(target / "venv/bin/ansibler"), "init", "--write", "--json"]
+    customized = snapshot(project)
+    result = subprocess.check_output(write, cwd=project, text=True)
+    assert [item["status"] for item in json.loads(result)["files"]] == ["matching"] * 2
+    assert snapshot(project) == customized
+
+    # A missing earlier output must not be recreated before the conflict is detected.
+    (managed / "README.md").unlink()
+    with (managed / "install.yml").open("a") as playbook:
+        playbook.write("# Local customization\n")
+    conflicted = snapshot(project)
+    rejected = subprocess.run(write, cwd=project, capture_output=True, text=True)
+    assert rejected.returncode == 1, rejected
+    assert {item["path"]: item["rule_id"] for item in json.loads(rejected.stdout)["files"]} == {
+        "ansible/README.md": "INIT001",
+        "ansible/install.yml": "INIT002",
+    }
+    assert snapshot(project) == conflicted
 
 
 if __name__ == "__main__":

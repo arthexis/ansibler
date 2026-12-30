@@ -81,3 +81,28 @@ class InitTests(unittest.TestCase):
         self.cli("--write")
         self.cli("--check")
         self.assertEqual(other.read_text(), "local")
+
+    def test_partial_scaffold_preserves_customization_and_recovers(self) -> None:
+        # Model interruption after the first managed file was written.
+        self.output.mkdir()
+        first = self.output / "README.md"
+        original = (Path(__file__).resolve().parents[2] / "ansible/README.md").read_bytes()
+        first.write_bytes(original)
+        self.cli("--check", code=1)
+        first.write_text("local edit")
+        conflict = self.cli("--write", "--json", code=1)
+        self.assertEqual(json.loads(conflict.stdout)["files"][0]["rule_id"], "INIT002")
+        self.assertEqual(first.read_text(), "local edit")
+        self.assertFalse((self.output / "install.yml").exists())
+
+        first.rename(self.root / "saved.md")
+        first.write_bytes(original)
+        before = first.stat()
+        result = self.cli("--write", "--json")
+        self.assertEqual(
+            [f["status"] for f in json.loads(result.stdout)["files"]], ["matching", "created"]
+        )
+        self.assertEqual(first.stat().st_ino, before.st_ino)
+        self.assertEqual(first.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual((self.root / "saved.md").read_text(), "local edit")
+        self.cli("--check")
