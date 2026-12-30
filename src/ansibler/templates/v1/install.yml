@@ -13,6 +13,7 @@
         that:
           - ansibler_target is defined and ansibler_target is abs
           - ansibler_target != '/'
+          - ansibler_wheelhouse is defined and ansibler_wheelhouse is abs
           - ansibler_wheel is defined and ansibler_wheel is abs
           - ansibler_wheel | basename is match('^ansibler-[^/]+[.]whl$')
 
@@ -42,11 +43,22 @@
             not ansibler_environment.stat.exists or
             (ansibler_environment.stat.isdir and ansibler_environment.stat.uid == ansible_facts['user_uid'])
 
+    - name: Install the pinned parser dependencies from verified local wheels
+      ansible.builtin.pip:
+        requirements: "{{ ansibler_wheelhouse }}/requirements-runtime.txt"
+        virtualenv: "{{ ansibler_target }}/venv"
+        virtualenv_command: "{{ ansible_playbook_python | quote }} -m venv"
+        extra_args: >-
+          --isolated --no-index --only-binary=:all: --require-hashes
+          --find-links {{ ansibler_wheelhouse | quote }}
+      environment:
+        PIP_CONFIG_FILE: /dev/null
+
     - name: Install the trusted wheel in a dedicated virtual environment
       ansible.builtin.pip:
         name: "{{ ansibler_wheel }}"
         virtualenv: "{{ ansibler_target }}/venv"
         virtualenv_command: "{{ ansible_playbook_python | quote }} -m venv"
-        extra_args: --no-index --no-deps --isolated
+        extra_args: --no-index --isolated
       environment:
         PIP_CONFIG_FILE: /dev/null

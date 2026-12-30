@@ -1,6 +1,7 @@
 """Exercise a built wheel through the real local playbook and installed command."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,13 @@ def install_command(source: Path, wheel: Path, target: Path) -> list[str]:
         "localhost,",
         str(source / "ansible/install.yml"),
         "-e",
-        json.dumps({"ansibler_target": str(target), "ansibler_wheel": str(wheel)}),
+        json.dumps(
+            {
+                "ansibler_target": str(target),
+                "ansibler_wheel": str(wheel),
+                "ansibler_wheelhouse": str(ROOT / "wheelhouse"),
+            }
+        ),
     ]
 
 
@@ -57,7 +64,42 @@ def verify(wheel: Path, work: Path) -> None:
     subprocess.run(install_command(first, wheel, second_target), cwd=work, check=True)
     second = work / "second"
     verify_generation(second_target, second)
+    verify_scan(second_target, work)
     verify_customizations(second_target, second)
+
+
+def verify_scan(target: Path, work: Path) -> None:
+    cli = str(target / "venv/bin/ansibler")
+    source = ROOT / "ansible"
+    before = snapshot(source)
+    command = [cli, "check", str(source), "--json"]
+    output = subprocess.check_output(command, cwd=work)
+    assert subprocess.check_output(command, cwd=work) == output
+    assert json.loads(output)["summary"] == {
+        "files": 1,
+        "tasks": 7,
+        "errors": 0,
+        "unverified": 4,
+    }
+    assert snapshot(source) == before
+
+    broken = shutil.copytree(source, work / "invalid")
+    play = broken / "install.yml"
+    line = len(play.read_text().splitlines()) + 1
+    with play.open("a") as stream:
+        stream.write("    - ansible.builtin.import_tasks: missing.yml\n")
+    before = snapshot(broken)
+    invalid = subprocess.run([cli, "check", str(broken), "-j"], cwd=work, capture_output=True)
+    assert invalid.returncode == 1, invalid
+    errors = [d for d in json.loads(invalid.stdout)["diagnostics"] if d["level"] == "error"]
+    assert len(errors) == 1 and errors[0]["rule"] == "GRAPH003", errors
+    assert errors[0]["span"] == {
+        "path": "install.yml",
+        "line": line,
+        "column": 7,
+        "end_column": 35,
+    }
+    assert snapshot(broken) == before
 
 
 def verify_generation(target: Path, project: Path) -> None:

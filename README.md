@@ -1,16 +1,16 @@
 # Ansibler
 
-Ansibler starts with a single operation, `init`. It plans, checks or creates
-a versioned Ansible installation scaffold for the CLI itself. A0 supports
-Linux, Python 3.12 and ansible-core 2.19.5. The installed CLI uses only
-the Python standard library. Deployment declarations and lifecycle
-automation are outside this release.
+Ansibler generates its own installation scaffold with `init` and checks
+local Ansible YAML with `check`. The supported controller is Ubuntu 24.04
+x86-64 with CPython 3.12 and ansible-core 2.19.5. The wheel lock targets
+this environment. Python 3.10 and 3.11 controllers remain unevaluated.
+Static checking requires no managed node or node upgrade.
 
 ## Bootstrap from a clean checkout
 
 Use a trusted checkout, an unprivileged account, Python with venv support
 and a private temporary directory. The dependency installation needs
-package index access. The playbook takes one local wheel and runs on
+package index access. The playbook takes a wheel and its trusted offline dependency bundle and runs on
 localhost without privilege escalation.
 
 ```sh
@@ -18,18 +18,29 @@ python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements-ci.txt
 python -m build --no-isolation
+python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
+cp requirements-runtime.txt wheelhouse/
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.1.0-py3-none-any.whl)"
+wheel="$(realpath dist/ansibler-0.2.0-py3-none-any.whl)"
 ansible-playbook -i localhost, ansible/install.yml \
+  -e "ansibler_wheelhouse=$PWD/wheelhouse" \
   -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
 cli="$target/venv/bin/ansibler"
 "$cli" --version
 "$cli" init . --check
+"$cli" check ansible/ --json
 ```
 
 Use a fresh, trusted, mode 0700 directory outside the checkout for every
 distinct build. The playbook accepts a repeat install of the same wheel.
 Do not reuse a directory from another user or an untrusted build.
+
+## Check a project
+
+Run `ansibler check [project] -j` for deterministic JSON. Omit `-j` for
+text. Check reads local files and reports static import errors. Dynamic
+references and templated arguments remain explicitly unverified.
+See [scope, limits and exit codes](docs/check.md).
 
 ## Generate into an existing project root
 

@@ -1,0 +1,3 @@
+- name: Inspect
+  ansible.builtin.command:
+    argv: [echo, ready]
