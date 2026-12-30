@@ -3,11 +3,11 @@
 The trusted seed is the Python package, build metadata and the two literal
 resources in `src/ansibler/templates/v1/`. The install playbook is both
 a seed resource and a checked-in generated example. It installs a trusted
-local wheel into a dedicated venv via ansible.builtin.pip. It never runs
+local wheel and hash-locked dependencies from a trusted wheelhouse into a dedicated venv via ansible.builtin.pip. It never runs
 the generator. The generator copies package resources as bytes and never
 runs Ansible, interprets Jinja or installs packages.
 
-1. Build the wheel and source distribution from the seed.
+1. Prepare a fresh wheelhouse with the reviewed runtime lock. Build the wheel and source distribution from the seed.
 2. Run the committed playbook on a disposable local target.
 3. Use that target's absolute CLI entry point to generate a fresh project.
 4. Compare the complete generated tree with the tracked `ansible/` tree.
@@ -38,13 +38,14 @@ From the checkout with the README build environment activated and
 one wheel in dist, run the following commands.
 
 ```sh
-python -m pip install --no-index --no-deps dist/*.whl
+python -m pip install --no-index dist/*.whl
 ruff format --check src tests
 ruff check src tests
 mypy
 python -m unittest discover -s tests/unit -v
 ansible-playbook -i localhost, --syntax-check ansible/install.yml
 ansible-lint --offline ansible/install.yml
+ansibler check ansible/ --json
 python tests/integration/bootstrap.py dist/*.whl
 ```
 

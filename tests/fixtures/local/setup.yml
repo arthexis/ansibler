@@ -1,0 +1,3 @@
+- hosts: localhost
+  pre_tasks:
+    - ansible.builtin.debug: msg=ready

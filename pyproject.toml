@@ -4,9 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ansibler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Generate and check an isolated Ansible installation scaffold"
 requires-python = ">=3.12"
+
+dependencies = ["ansible-core==2.19.5", "ansible-lint==25.12.0", "ruamel.yaml==0.19.1"]
 
 [project.scripts]
 ansibler = "ansibler.cli:main"

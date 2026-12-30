@@ -1,0 +1,23 @@
+---
+- ansible.builtin.import_playbook: setup.yml
+- hosts: localhost
+  roles:
+    - demo
+  tasks:
+    - name: Nested actions
+      block:
+        - ansible.builtin.import_tasks: tasks/shared.yml
+      rescue:
+        - import_tasks:
+            file: ./tasks/shared.yml
+      always:
+        - ansible.builtin.include_tasks: tasks/shared.yml
+    - ansible.builtin.import_role:
+        name: demo
+        tasks_from: other
+    - ansible.builtin.include_role:
+        name: "{{ selected_role }}"
+  handlers:
+    - name: Notify
+      ansible.builtin.debug:
+        msg: done

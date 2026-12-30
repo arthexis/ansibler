@@ -2,12 +2,14 @@
 
 import argparse
 import json
+import subprocess
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 
+from .check import check
 from .scaffold import TEMPLATE, scaffold
 
 
@@ -16,7 +18,7 @@ def main() -> int:
     parser.add_argument(
         "--version", action="version", version=f"ansibler {version('ansibler')}"
     )
-    operations = parser.add_subparsers(required=True)
+    operations = parser.add_subparsers(required=True, dest="operation")
     init = operations.add_parser(
         "init", help="plan the v1 install scaffold", allow_abbrev=False
     )
@@ -39,12 +41,21 @@ def main() -> int:
     )
     init.add_argument("-j", "--json", action="store_true", help="print a JSON result")
     init.add_argument("-t", "--timed", action="store_true", help="report duration on stderr")
+    inspect = operations.add_parser(
+        "check", help="scan local Ansible YAML without running plays", allow_abbrev=False
+    )
+    inspect.add_argument("directory", nargs="?", type=Path)
+    inspect.add_argument("--target", action="append", type=Path)
+    inspect.add_argument("-j", "--json", action="store_true")
+    inspect.add_argument("-t", "--timed", action="store_true")
     args = parser.parse_args()
     if args.target and (args.directory or len(args.target) != 1):
-        init.error("supply directory or --target, not both")
+        parser.error("supply directory or --target, not both")
     target: Path = args.target[0] if args.target else args.directory or Path(".")
     start = monotonic()
     try:
+        if args.operation == "check":
+            return check(target, args.json)
         entries = scaffold(target, write=args.write)
         ids = {"missing": "INIT001", "conflict": "INIT002"}
         if args.json:
@@ -66,9 +77,9 @@ def main() -> int:
                 for e in entries
             )
         )
-    except (OSError, ValueError) as exc:
-        print(f"ansibler init failed: {exc}", file=sys.stderr)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"ansibler {args.operation} failed: {exc}", file=sys.stderr)
         return 2
     finally:
         if args.timed:
-            print(f"init {monotonic() - start:.3f}s", file=sys.stderr)
+            print(f"{args.operation} {monotonic() - start:.3f}s", file=sys.stderr)
