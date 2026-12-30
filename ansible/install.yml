@@ -1,0 +1,52 @@
+---
+- name: Install Ansibler from a local wheel
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  gather_subset: ["!all", "!min", user]
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Require explicit local inputs
+      ansible.builtin.assert:
+        that:
+          - ansibler_target is defined and ansibler_target is abs
+          - ansibler_target != '/'
+          - ansibler_wheel is defined and ansibler_wheel is abs
+          - ansibler_wheel | basename is match('^ansibler-[^/]+[.]whl$')
+
+    - name: Inspect target without following links
+      ansible.builtin.stat:
+        path: "{{ ansibler_target }}"
+        follow: false
+      register: ansibler_directory
+
+    - name: Require an existing private directory owned by this user
+      ansible.builtin.assert:
+        that:
+          - ansibler_directory.stat.isdir | default(false)
+          - ansibler_directory.stat.uid == ansible_facts['user_uid']
+          - ansibler_directory.stat.mode == '0700'
+
+    - name: Inspect the installation path
+      ansible.builtin.stat:
+        path: "{{ ansibler_target }}/venv"
+        follow: false
+      register: ansibler_environment
+
+    - name: Refuse a redirected or foreign environment
+      ansible.builtin.assert:
+        that:
+          - >-
+            not ansibler_environment.stat.exists or
+            (ansibler_environment.stat.isdir and ansibler_environment.stat.uid == ansible_facts['user_uid'])
+
+    - name: Install the trusted wheel in a dedicated virtual environment
+      ansible.builtin.pip:
+        name: "{{ ansibler_wheel }}"
+        virtualenv: "{{ ansibler_target }}/venv"
+        virtualenv_command: "{{ ansible_playbook_python | quote }} -m venv"
+        extra_args: --no-index --no-deps --isolated
+      environment:
+        PIP_CONFIG_FILE: /dev/null

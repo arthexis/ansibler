@@ -1,0 +1,74 @@
+"""Command-line entry point."""
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from importlib.metadata import version
+from pathlib import Path
+from time import monotonic
+
+from .scaffold import TEMPLATE, scaffold
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="ansibler", allow_abbrev=False)
+    parser.add_argument(
+        "--version", action="version", version=f"ansibler {version('ansibler')}"
+    )
+    operations = parser.add_subparsers(required=True)
+    init = operations.add_parser(
+        "init", help="plan the v1 install scaffold", allow_abbrev=False
+    )
+    init.add_argument(
+        "directory", nargs="?", type=Path, help="existing project root (default .)"
+    )
+    init.add_argument(
+        "--target", action="append", type=Path, help="named alternative to directory"
+    )
+    mode = init.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="create missing files only")
+    mode.add_argument("--check", action="store_true", help="exit 1 on drift without writing")
+    mode.add_argument(
+        "-M",
+        "--no-mutate",
+        "--dry-run",
+        "--plan",
+        action="store_true",
+        help="preview only (default)",
+    )
+    init.add_argument("-j", "--json", action="store_true", help="print a JSON result")
+    init.add_argument("-t", "--timed", action="store_true", help="report duration on stderr")
+    args = parser.parse_args()
+    if args.target and (args.directory or len(args.target) != 1):
+        init.error("supply directory or --target, not both")
+    target: Path = args.target[0] if args.target else args.directory or Path(".")
+    start = monotonic()
+    try:
+        entries = scaffold(target, write=args.write)
+        ids = {"missing": "INIT001", "conflict": "INIT002"}
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "template": TEMPLATE,
+                        "files": [{**asdict(e), "rule_id": ids.get(e.status)} for e in entries],
+                    },
+                    sort_keys=True,
+                )
+            )
+        else:
+            for entry in entries:
+                print(f"{entry.status:10} {entry.path} {ids.get(entry.status, '')}".rstrip())
+        return int(
+            any(
+                e.status == "conflict" or (args.check and e.status == "missing")
+                for e in entries
+            )
+        )
+    except (OSError, ValueError) as exc:
+        print(f"ansibler init failed: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if args.timed:
+            print(f"init {monotonic() - start:.3f}s", file=sys.stderr)

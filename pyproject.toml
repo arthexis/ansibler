@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools==80.9.0", "wheel==0.45.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ansibler"
+version = "0.1.0"
+description = "Generate and check an isolated Ansible installation scaffold"
+requires-python = ">=3.12"
+
+[project.scripts]
+ansibler = "ansibler.cli:main"
+
+[tool.setuptools.package-data]
+ansibler = ["templates/v1/*.yml", "templates/v1/*.md", "py.typed"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 96
+
+[tool.ruff.lint]
+extend-select = ["I", "UP"]
