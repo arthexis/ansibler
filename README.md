@@ -21,7 +21,7 @@ python -m build --no-isolation
 python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
 cp requirements-runtime.txt wheelhouse/
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.2.0-py3-none-any.whl)"
+wheel="$(realpath dist/ansibler-0.3.0-py3-none-any.whl)"
 ansible-playbook -i localhost, ansible/install.yml \
   -e "ansibler_wheelhouse=$PWD/wheelhouse" \
   -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
@@ -38,8 +38,10 @@ Do not reuse a directory from another user or an untrusted build.
 ## Check a project
 
 Run `ansibler check [project] -j` for deterministic JSON. Omit `-j` for
-text. Check reads local files and reports static import errors. Dynamic
-references and templated arguments remain explicitly unverified.
+text. Check reads local files, reports static import errors and validates
+literal arguments for 28 explicitly named builtin modules using installed
+ansible-doc metadata. Short names, dynamic references and templated
+arguments remain explicitly unverified.
 See [scope, limits and exit codes](docs/check.md).
 
 ## Generate into an existing project root

@@ -90,11 +90,18 @@ def verify_scan(target: Path, work: Path) -> None:
     line = len(play.read_text().splitlines()) + 1
     with play.open("a") as stream:
         stream.write("    - ansible.builtin.import_tasks: missing.yml\n")
+        stream.write("    - ansible.builtin.stat: {path: /tmp, follow: invalid}\n")
     before = snapshot(broken)
     invalid = subprocess.run([cli, "check", str(broken), "-j"], cwd=work, capture_output=True)
     assert invalid.returncode == 1, invalid
     errors = [d for d in json.loads(invalid.stdout)["diagnostics"] if d["level"] == "error"]
-    assert len(errors) == 1 and errors[0]["rule"] == "GRAPH003", errors
+    assert [e["rule"] for e in errors] == ["GRAPH003", "MOD004"], errors
+    assert errors[1]["span"] == {
+        "path": "install.yml",
+        "line": line + 1,
+        "column": 7,
+        "end_column": 27,
+    }
     assert errors[0]["span"] == {
         "path": "install.yml",
         "line": line,
