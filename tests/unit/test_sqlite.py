@@ -78,6 +78,64 @@ class BackupTests(unittest.TestCase):
             self.backup()
         self.assertFalse(self.guard.exists())
 
+    def test_exact_directories(self) -> None:
+        for path in (self.store, self.dest):
+            for mode in (0o500, 0o750, 0o1700):
+                with self.subTest(path=path.name, mode=mode):
+                    path.chmod(mode)
+                    try:
+                        self.blocked()
+                        with self.assertRaises(ValueError):
+                            Preparation().run(
+                                str(self.store), self.pin, ATTEMPT, "backup", True
+                            )
+                    finally:
+                        path.chmod(0o700)
+        self.assertEqual(self.snapshot(), self.before)
+
+    def test_valid_but_different_copy(self) -> None:
+        from collection.plugins.modules.sqlite_migrate import sync
+
+        def alter(path: Path) -> None:
+            if path.name == "backup.sqlite":
+                data = path.read_bytes()
+                # Single rowid in the leaf of table p. Change only 42 to 43.
+                pos = data.index(bytes([2, 42, 2, 0]), 100) + 1
+                path.write_bytes(data[:pos] + bytes([43]) + data[pos + 1 :])
+            sync(path)
+
+        with (
+            patch("collection.plugins.modules.sqlite_migrate.sync", side_effect=alter),
+            self.assertRaises(ValueError),
+        ):
+            self.backup()
+        with closing(sqlite3.connect(self.dest / ATTEMPT / "backup.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT * FROM p").fetchall(), [(43,)])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.assertEqual(self.snapshot()[self.db.name], self.before[self.db.name])
+        self.assertTrue(self.guard.is_dir())
+        self.assertFalse((self.guard / "receipt.json").exists())
+        self.assertFalse((self.guard / "acknowledged").exists())
+
+    def test_each_sync_failure(self) -> None:
+        for index in range(8):
+            with self.subTest(index=index):
+                case = BackupTests()
+                case.setUp()
+                try:
+                    with (
+                        patch("os.fsync", side_effect=[None] * index + [OSError()]),
+                        self.assertRaises(OSError),
+                    ):
+                        case.backup()
+                    self.assertTrue(case.guard.is_dir())
+                    self.assertFalse((case.guard / "acknowledged").exists())
+                    self.assertEqual(case.snapshot()[case.db.name], case.before[case.db.name])
+                finally:
+                    case.doCleanups()
+
     def test_writer(self) -> None:
         fd = os.open(self.store, os.O_DIRECTORY | os.O_RDONLY)
         try:
@@ -250,6 +308,7 @@ sys.exit(1)
         self.assertEqual(self.snapshot()["custom"], self.before["custom"])
         copy = self.dest / ATTEMPT / "backup.sqlite"
         receipt = json.loads((self.guard / "receipt.json").read_bytes())
+        self.assertEqual(receipt["source_sha256"], sha(self.db.read_bytes()))
         self.assertEqual(receipt["backup_sha256"], sha(copy.read_bytes()))
         self.assertEqual(receipt["manifest_sha256"], self.pin)
         self.assertEqual(receipt["attempt"], ATTEMPT)

@@ -19,7 +19,7 @@ locking, flock and directory fsync. Reserve a stable canonical private
 directory per store. Its parents must be protected against replacement.
 The owner controls its contents exclusively. No hostile same-UID writers,
 bind aliases or network mounts are supported. The directory and its
-pre-existing backups child must be mode 0700. Regular files must be owned,
+pre-existing backups child must be exactly mode 0700, including no special bits. Regular files must be owned,
 single-link and protected from group and other writes. These fixed names
 are the only accepted relative paths in v1.
 
@@ -79,7 +79,8 @@ module does not discover processes or certify stopped systemd units.
   preparation. The module exclusively creates cut and syncs admission
   with attempt, manifest pin, versions and device, inode, size and times.
   It uses SQLite's backup API for backups/ATTEMPT/backup.sqlite, syncs the
-  file and directories, reopens and verifies the copy, computes SHA-256,
+  file and directories, reopens and verifies the copy, compares the full
+  destination image against the live snapshot, records both SHA-256 digests,
   and rechecks source identity and contract. The 64 MiB limit and
   cooperative 30 second progress budget bound ordinary lab work. Blocking
   filesystem calls still need an outer timeout.
@@ -94,6 +95,28 @@ module does not discover processes or certify stopped systemd units.
 * Keep logs restricted. The result contains bounded categories, counts,
   versions and the backup digest. Ansible may log task inputs. Keep all
   credentials out of the contract.
+
+## Exact snapshot comparison
+
+Only a clean DELETE-mode database and a fresh empty destination are supported.
+After integrity, foreign-key and version checks, the module calls SQLite
+serialize on the source read transaction while the second connection still
+holds BEGIN IMMEDIATE. It requires the snapshot length to match the original
+file. This avoids closing another source descriptor and dropping POSIX locks.
+The controller must provide SQLite serialization support and enough memory
+for the bounded images.
+
+The expected destination starts as this exact snapshot. For the first
+commit to an empty backup the module predicts the file change counter,
+schema cookie and version-valid-for integer at offsets 24, 40 and 92 as
+one. Offset 96 must contain the linked SQLite version number. All four
+fields are four-byte big-endian integers. Every byte of the actual file
+must equal the prediction. No destination bytes are ignored or used to
+derive the expected image. Unsupported SQLite behavior or any mismatch
+leaves the cut occupied without a verified receipt or acknowledgement.
+This deliberately rejects even logically equivalent files with different
+physical layouts. The receipt binds the original serialized source and
+the actual destination separately.
 
 The installed collection test in tests/unit/test_sqlite.py exercises
 ansibler check and ansible-playbook on disposable localhost data. Static

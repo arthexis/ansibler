@@ -87,7 +87,7 @@ def protected(path: Path, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     require(info.st_uid == os.geteuid() and not info.st_mode & 0o022)
     if directory:
-        require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077)
+        require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700)
     else:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
     return info
@@ -208,6 +208,25 @@ def verify(conn: sqlite3.Connection, source: int, deadline: float) -> None:
     require(conn.execute("PRAGMA foreign_key_check").fetchone() is None)
 
 
+def equivalent(src: sqlite3.Connection, copy: Path, size: int) -> tuple[str, str]:
+    # Read through the live transaction. Opening and closing the source path
+    # separately here would drop the process's POSIX SQLite locks.
+    image = src.serialize()
+    require(len(image) == size)
+    source_hash = digest(image)
+    expected = bytearray(image)
+    del image
+    # Fresh, empty destination, first DELETE-mode commit. Predict every
+    # rewritten header field independently, never mask destination bytes.
+    for offset in (24, 40, 92):
+        expected[offset : offset + 4] = (1).to_bytes(4, "big")
+    major, minor, patch = sqlite3.sqlite_version_info
+    expected[96:100] = (major * 1000000 + minor * 1000 + patch).to_bytes(4, "big")
+    actual = file_bytes(copy, size)
+    require(actual == expected)
+    return source_hash, digest(actual)
+
+
 def sync(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -249,6 +268,7 @@ class Preparation:
             os.close(fd)
 
     def prepare(self, root: Path, pin: str, attempt: str, backup: bool) -> dict[str, object]:
+        require(hasattr(sqlite3.Connection, "serialize"))
         chain = contract(root, pin, attempt)
         db = root / "store.sqlite"
         dest = root / "backups"
@@ -260,6 +280,7 @@ class Preparation:
         header_check(db)
         deadline = time.monotonic() + 30
         with closing(connect(db, "ro")) as src:
+            require(src.execute("PRAGMA journal_mode").fetchone() == ("delete",))
             verify(src, chain.source, deadline)
             require(identity(db) == original)
             result: dict[str, object] = dict(
@@ -306,11 +327,16 @@ class Preparation:
                 header_check(copy)
                 with closing(connect(copy, "ro")) as saved:
                     verify(saved, chain.source, deadline)
-                checksum = digest(file_bytes(copy, 64 * 1024 * 1024))
+                source_hash, checksum = equivalent(src, copy, original[2])
                 require(identity(db) == original and contract(root, pin, attempt) == chain)
                 write(
                     fence / "receipt.json",
-                    {**admission, "backup_sha256": checksum, "state": "backup_verified"},
+                    {
+                        **admission,
+                        "source_sha256": source_hash,
+                        "backup_sha256": checksum,
+                        "state": "backup_verified",
+                    },
                 )
                 (fence / "acknowledged").mkdir(mode=0o700)
                 return {
