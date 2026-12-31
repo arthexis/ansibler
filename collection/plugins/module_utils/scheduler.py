@@ -1,4 +1,4 @@
-"""Internal one-window rehearsal. Callers own protected state and local policy."""
+"""Internal coalesced calendar rehearsal. Callers own protected state and local policy."""
 
 import fcntl
 import hashlib
@@ -21,6 +21,11 @@ class Calendar:
     window: int
     revision: str
     catch_up: bool
+    additional: tuple[int, ...] = ()
+
+    @property
+    def windows(self) -> tuple[int, ...]:
+        return (self.window, *self.additional)
 
     def validate(self) -> None:
         require(0 < len(self.names) <= 16 and len(set(self.names)) == len(self.names))
@@ -28,6 +33,8 @@ class Calendar:
             all(re.fullmatch("[a-z][a-z0-9_-]{0,62}", name) is not None for name in self.names)
         )
         require(type(self.window) is int and self.window > 0 and self.catch_up is True)
+        require(len(self.windows) <= 16 and all(type(w) is int for w in self.windows))
+        require(tuple(sorted(set(self.windows))) == self.windows)
         require(re.fullmatch("[a-f0-9]{64}", self.revision) is not None)
 
 
@@ -38,6 +45,12 @@ class Snapshot:
     running: tuple[str, ...]
     counts: tuple[int, ...]
     store: str
+    offset: float
+
+    def check_clock(self) -> None:
+        now = time.time()
+        require(now > self.policy.windows[-1])
+        require(abs(now - time.monotonic() - self.offset) < 2.0)
 
     def digest(self) -> str:
         return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
@@ -98,10 +111,11 @@ def pause(policy: Calendar, reader: Scheduler, state: Path, attempt: str) -> Sna
     policy.validate()
     _root(state)
     require(time.time() < policy.window)
+    offset = time.time() - time.monotonic()
     require(re.fullmatch("[a-f0-9]{32}", attempt) is not None)
     require(_daemon(policy, reader) == "verified")
     running, counts = _sample(policy, reader)
-    snap = Snapshot(policy, attempt, running, counts, reader.identity())
+    snap = Snapshot(policy, attempt, running, counts, reader.identity(), offset)
     require(0 < len(snap.store) <= 256)
     fence = state / "fence"
     fence.mkdir(mode=0o700)
@@ -132,23 +146,29 @@ def resume(snap: Snapshot, approval: Authorization, reader: Scheduler, state: Pa
 
 
 def _resume(snap: Snapshot, approval: Authorization, reader: Scheduler, fence: Path) -> str:
-    require(time.time() > snap.policy.window)
+    snap.check_clock()
     _root(fence / "ready")
     require(approval.snapshot == snap.digest() and approval.revision == snap.policy.revision)
     require(
         re.fullmatch("[a-f0-9]{32}", approval.attempt) is not None
         and approval.attempt != snap.attempt
     )
-    require(not (fence / "restoring").exists())
+    require(not (fence / "restoring").exists() and not (fence / "complete").exists())
     with (fence / "receipt").open(encoding="ascii") as stream:
         raw = stream.read(1025)
     require(len(raw) <= 1024 and raw.endswith("\n"))
     receipt = raw.splitlines()
     require(receipt[:2] == [f"cut {snap.attempt} {snap.digest()}", "paused"])
     require(len(receipt) < 10 and len(receipt) % 2 == 0)
+    used = set()
     for index in range(2, len(receipt), 2):
         require(re.fullmatch("verify [a-f0-9]{32}", receipt[index]) is not None)
+        prior = receipt[index].split()[1]
+        require(prior != snap.attempt and prior not in used)
+        _root(fence / prior)
+        used.add(prior)
         require(receipt[index + 1] in ("revision_mismatch", "unknown", "unhealthy"))
+    require(set(os.listdir(fence)) == used | {"ready", "receipt"})
     (fence / approval.attempt).mkdir()
     _record(fence, "verify " + approval.attempt)
     outcome = _daemon(snap.policy, reader)
@@ -158,8 +178,10 @@ def _resume(snap: Snapshot, approval: Authorization, reader: Scheduler, fence: P
     require(
         reader.identity() == snap.store and _sample(snap.policy, reader) == ((), snap.counts)
     )
+    snap.check_clock()
     (fence / "restoring").mkdir()
     _record(fence, "authorized " + approval.attempt)
+    snap.check_clock()
     if snap.running:
         reader.enable_previous(snap.running, approval.attempt)
     running, counts = _sample(snap.policy, reader)
@@ -172,6 +194,7 @@ def _resume(snap: Snapshot, approval: Authorization, reader: Scheduler, fence: P
     require(
         reader.identity() == snap.store and _sample(snap.policy, reader) == (running, counts)
     )
-    _record(fence, "observed")
+    snap.check_clock()
+    _record(fence, "observed " + approval.attempt)
     (fence / "complete").mkdir()
     return "verified"

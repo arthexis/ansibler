@@ -17,7 +17,7 @@ Protect the variables, environment and logging. The role checks signed
 evidence even in check mode and performs no service operations.
 See docs/evidence.md in the repository for the trust boundary.
 
-## Internal rehearsal API (0.3.0)
+## Internal rehearsal API (0.4.0)
 
 The controller-side Python module plugins/module_utils/lifecycle.py uses
 the installed Ansibler 0.8.0 trusted reader. It is not a remote Ansible

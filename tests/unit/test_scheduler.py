@@ -57,6 +57,12 @@ class SchedulerTests(unittest.TestCase):
         self.reader = Probe()
         with patch("time.time", return_value=10):
             self.snap = pause(POLICY, self.reader, self.path, "1" * 32)
+        clock = patch("time.time", return_value=21)
+        mono = patch("time.monotonic", return_value=21 - self.snap.offset)
+        clock.start()
+        mono.start()
+        self.addCleanup(clock.stop)
+        self.addCleanup(mono.stop)
         self.done = self.path / "fence/complete"
 
     def attempt(self, token: str) -> str:
