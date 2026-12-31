@@ -91,6 +91,27 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
             observation["challenge"] == request.challenge
             and observation["gate"] == request.gate
         )
+        return _decide(request.gate, request.requested, admitted, observation, result)
+    except (InvalidSignature, ValueError, RecursionError):
+        pass
+    return result
+
+
+def _decide(
+    gate: str,
+    requested: str,
+    admitted: str,
+    observation: dict[str, Any],
+    result: dict[str, object],
+) -> dict[str, object]:
+    """Only called after transport authentication or trusted in-process measurement."""
+    try:
+        for digest in (requested, admitted):
+            hex_value(digest)
+        require(gate in {"plan", "apply", "status"})
+        result.update(requested=requested, admitted=admitted)
+        if requested != admitted:
+            result.update(state="admission_mismatch")
         phase = observation["phase"]
         require(phase in ("admission", "staging", "activation", "verification"))
         result.update(phase=phase)
@@ -101,12 +122,12 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
         code = observation["backend_exit"]
         require(type(healthy) is bool)
         require(
-            (request.gate == "plan" and code is None)
-            or (request.gate != "plan" and type(code) is int and 0 <= code <= 255)
+            (gate == "plan" and code is None)
+            or (gate != "plan" and type(code) is int and 0 <= code <= 255)
         )
-        if request.gate == "plan":
+        if gate == "plan":
             require(phase == "admission")
-            if admitted != request.requested:
+            if admitted != requested:
                 return result
             if installed != active:
                 result.update(state="baseline_mismatch")
@@ -114,6 +135,8 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
                 result.update(state="unhealthy")
             else:
                 result.update(accepted=True, state="admitted")
+        elif admitted != requested:
+            return result
         elif phase != "verification":
             result.update(state="incomplete")
         else:
@@ -125,6 +148,6 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
                 result.update(state="unhealthy")
             else:
                 result.update(accepted=True, state="verified")
-    except (InvalidSignature, ValueError, RecursionError):
+    except ValueError:
         pass
     return result

@@ -29,5 +29,5 @@ esac
     fail 'Noncanonical Ansibler path'
 version=$(/usr/bin/env -i PATH="$PATH" "$ANSIBLER_BIN" --version) ||
     fail 'Cannot verify Ansibler version'
-[ "$version" = 'ansibler 0.7.0' ] || fail 'Incompatible Ansibler version'
+[ "$version" = 'ansibler 0.8.0' ] || fail 'Incompatible Ansibler version'
 exec /usr/bin/env -i PATH="$PATH" "$ANSIBLER_BIN" deploy --declaration "$declaration" -- "$@"

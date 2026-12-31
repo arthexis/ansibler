@@ -189,7 +189,7 @@ class Evidence(unittest.TestCase):
             policy = dict(
                 cli=str(cli),
                 sha256=hashlib.sha256(cli.read_bytes()).hexdigest(),
-                version="0.7.0",
+                version="0.8.0",
                 authority_key=self.inputs["authority_key"],
                 observer_key=self.inputs["observer_key"],
             )
@@ -266,12 +266,12 @@ class Evidence(unittest.TestCase):
             install("ansibler 0.1.0")
             exercise()
             self.assertEqual(invoked.read_text(), "--version")
-            install("ansibler 0.7.0", requested=OLD)
+            install("ansibler 0.8.0", requested=OLD)
             policy.update(sha256="0" * 64)
             invoked.unlink()
             exercise()
             self.assertFalse(invoked.exists())
             for bad in (dict(requested=OLD), dict(state="admitted"), dict(active=OLD)):
-                install("ansibler 0.7.0", **bad)
+                install("ansibler 0.8.0", **bad)
                 exercise()
                 self.assertEqual(invoked.read_text(), "evidence")
