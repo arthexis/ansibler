@@ -52,7 +52,37 @@ def main() -> int:
     inspect.add_argument("--target", action="append", type=Path)
     inspect.add_argument("-j", "--json", action="store_true")
     inspect.add_argument("-t", "--timed", action="store_true")
+    evidence = operations.add_parser(
+        "evidence",
+        help="check signed revision evidence from stdin (read-only)",
+        allow_abbrev=False,
+    )
+    evidence.add_argument("gate", choices=("plan", "apply", "status"))
+    for name in (
+        "attempt",
+        "challenge",
+        "manifest",
+        "requested",
+        "authority-key",
+        "observer-key",
+    ):
+        evidence.add_argument("--" + name, required=True)
     args = parser.parse_args()
+    if args.operation == "evidence":
+        from .evidence import Request, evaluate
+
+        request = Request(
+            args.gate,
+            args.attempt,
+            args.challenge,
+            args.manifest,
+            args.requested,
+            args.authority_key,
+            args.observer_key,
+        )
+        result = evaluate(request, sys.stdin.buffer.read(16385))
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["accepted"] else 1
     if args.target and (args.directory or len(args.target) != 1):
         parser.error("supply directory or --target, not both")
     target: Path = args.target[0] if args.target else args.directory or Path(".")

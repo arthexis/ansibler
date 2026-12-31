@@ -1,0 +1,98 @@
+---
+- name: Verify controller identity and signed observations without elevation
+  become: false
+  block:
+    - name: Reject connection overrides and require the controller policy
+      ansible.builtin.assert:
+        that:
+          - ansible_connection == 'local'
+          - query('ansible.builtin.varnames', '^ansible_(become|sudo|su)(_|$)') | length == 0
+          - ansibler_controller.cli is match('^/')
+          - "'$' not in ansibler_controller.cli"
+          - ansibler_controller.cli == (ansibler_controller.cli | ansible.builtin.realpath)
+          - ansibler_controller.version == '0.7.0'
+          - ansibler_gate in ['plan', 'apply', 'status']
+        quiet: true
+
+    - name: Read the effective controller UID
+      ansible.builtin.command:
+        argv: [/usr/bin/id, -u]
+        expand_argument_vars: false
+      changed_when: false
+      check_mode: false
+      register: ansibler_identity
+      failed_when: ansibler_identity.rc != 0 or ansibler_identity.stdout is not match('^[1-9][0-9]*$')
+
+    - name: Measure the pinned launcher without following links
+      ansible.builtin.stat:
+        path: "{{ ansibler_controller.cli }}"
+        follow: false
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      register: ansibler_entry
+
+    - name: Require an executable with the approved identity
+      ansible.builtin.assert:
+        that:
+          - ansibler_entry.stat.isreg
+          - ansibler_entry.stat.executable
+          - ansibler_entry.stat.uid in [0, ansibler_identity.stdout | int]
+          - not ansibler_entry.stat.wgrp and not ansibler_entry.stat.woth
+          - not ansibler_entry.stat.isuid and not ansibler_entry.stat.isgid
+          - ansibler_entry.stat.checksum == ansibler_controller.sha256
+        quiet: true
+
+    - name: Verify the installed CLI version
+      ansible.builtin.command:
+        argv: ["{{ ansibler_controller.cli }}", --version]
+        expand_argument_vars: false
+      changed_when: false
+      check_mode: false
+      register: ansibler_version
+      failed_when: ansibler_version.rc != 0 or ansibler_version.stdout != 'ansibler ' ~ ansibler_controller.version
+
+    - name: Verify signed revision evidence on the controller
+      ansible.builtin.command:
+        argv:
+          - "{{ ansibler_controller.cli }}"
+          - evidence
+          - "{{ ansibler_gate }}"
+          - --attempt
+          - "{{ ansibler_attempt }}"
+          - --challenge
+          - "{{ ansibler_challenge }}"
+          - --manifest
+          - "{{ ansibler_manifest }}"
+          - --requested
+          - "{{ ansibler_requested }}"
+          - --authority-key
+          - "{{ ansibler_controller.authority_key }}"
+          - --observer-key
+          - "{{ ansibler_controller.observer_key }}"
+        expand_argument_vars: false
+        stdin: "{{ ansibler_bundle }}"
+        stdin_add_newline: false
+      check_mode: false
+      changed_when: false
+      no_log: true
+      register: ansibler_verdict
+
+    - name: Require a positive verdict for the exact requested gate
+      ansible.builtin.assert:
+        that:
+          - verdict.version is integer and verdict.version == 1
+          - verdict.gate == ansibler_gate
+          - verdict.attempt == ansibler_attempt
+          - verdict.requested == ansibler_requested
+          - verdict.admitted == ansibler_requested
+          - verdict.accepted is sameas true
+          - verdict.state == ('admitted' if ansibler_gate == 'plan' else 'verified')
+          - verdict.phase == ('admission' if ansibler_gate == 'plan' else 'verification')
+          - verdict.installed is match('^[0-9a-f]{64}$')
+          - verdict.installed == verdict.active
+          - ansibler_gate == 'plan' or verdict.active == ansibler_requested
+        quiet: true
+      vars:
+        verdict: "{{ ansibler_verdict.stdout | from_json }}"
+      no_log: true

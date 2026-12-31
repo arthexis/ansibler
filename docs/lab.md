@@ -1,6 +1,6 @@
 # A2a · disposable lifecycle rehearsal
 
-The installed 0.6.0 CLI runs a one-shot Linux process rehearsal. It never
+The installed 0.7.0 CLI runs a one-shot Linux process rehearsal. It never
 activates an application. Use an unprivileged trusted controller, a private
 local filesystem with flock and directory fsync, and a stable project tree
 without concurrent editors. All three operations refuse effective UID 0 before opening the lab. Keep the state parent under operator control.
