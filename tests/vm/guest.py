@@ -30,7 +30,21 @@ A = "a" * 32
 B = "b" * 32
 
 
+def require_guest() -> None:
+    """Fail closed at adapter boundaries even when used as a library."""
+    try:
+        if (
+            "ansibler.disposable=1" in Path("/proc/cmdline").read_text().split()
+            and Path("/sys/class/dmi/id/sys_vendor").read_text().strip() == "QEMU"
+        ):
+            return
+    except (OSError, UnicodeError):
+        pass
+    raise PermissionError("requires disposable QEMU fixture")
+
+
 def ctl(*args: str) -> str:
+    require_guest()
     return subprocess.check_output(["/usr/bin/systemctl", *args], text=True, timeout=30).strip()
 
 
@@ -40,6 +54,7 @@ def expect(ok: bool) -> None:
 
 
 def record(state: Path, event: str) -> None:
+    require_guest()
     with (state / "receipt").open("a") as output:
         output.write(event + "\n")
         output.flush()
@@ -75,6 +90,7 @@ def fragments(state: Path, spec: Topology) -> dict[str, str]:
 
 
 def install(state: Path) -> None:
+    require_guest()
     for unit, policy in fragments(state, SPEC).items():
         (UNITS / unit).write_text(policy)
     ctl("daemon-reload")
@@ -84,10 +100,12 @@ def install(state: Path) -> None:
 
 
 def counters() -> list[int]:
+    require_guest()
     return [(ROOT / u).stat().st_size for u in WRITERS]
 
 
 def start() -> None:
+    require_guest()
     before = counters()
     ctl("start", WRITERS[0])
     ctl("start", TIMER)
@@ -99,6 +117,7 @@ def start() -> None:
 
 
 def read() -> Measurement:
+    require_guest()
     before = counters()
     time.sleep(0.6)
     healthy = all(x > y for x, y in zip(counters(), before, strict=True))
@@ -123,6 +142,7 @@ def group_events(unit: str) -> Path:
 
 
 def stopped() -> None:
+    require_guest()
     before = counters()
     expect(Path("/sys/fs/cgroup/cgroup.controllers").is_file())
     for unit in (TIMER, *WRITERS):
@@ -135,9 +155,11 @@ def stopped() -> None:
 
 class Guest:
     def __init__(self, state: Path) -> None:
+        require_guest()
         self.state = state
 
     def policy_matches(self, spec: Topology) -> bool:
+        require_guest()
         if spec != SPEC:
             return False
         for unit, expected in fragments(self.state, spec).items():
@@ -167,12 +189,15 @@ class Guest:
         return True
 
     def read(self) -> Measurement:
+        require_guest()
         return read()
 
     def identity(self) -> str:
+        require_guest()
         return str(ROOT.stat().st_ino)
 
     def counter(self, writer: str) -> int:
+        require_guest()
         return (ROOT / (writer + ".service")).stat().st_size
 
     def stop(self, unit: str) -> None:
@@ -186,6 +211,7 @@ class Guest:
 
     @contextmanager
     def restart(self, order: tuple[str, ...]) -> Iterator[int]:
+        require_guest()
         expect(order == SPEC.order())
         case = self.state.name
         if case == "interrupted":
@@ -207,6 +233,7 @@ class Guest:
 
 
 def exercise(case: str, expected: str) -> None:
+    require_guest()
     state = ROOT / case
     state.mkdir()
     PAYLOAD.write_bytes(CURRENT)
@@ -231,6 +258,7 @@ def exercise(case: str, expected: str) -> None:
 
 
 def main() -> None:
+    require_guest()
     import sys
 
     if len(sys.argv) > 1:
@@ -297,11 +325,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if (
-        "ansibler.disposable=1" not in Path("/proc/cmdline").read_text().split()
-        or Path("/sys/class/dmi/id/sys_vendor").read_text().strip() != "QEMU"
-    ):
-        raise SystemExit("requires disposable QEMU fixture")
+    require_guest()
     try:
         main()
     except Exception:

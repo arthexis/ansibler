@@ -89,3 +89,18 @@ drain protocols, independent process identity, operational diagnostic
 retention and host receipts still need separate review. A failed test
 discards the guest. No repair or adoption is attempted. First installation,
 database migrations, activation and recovery remain unsupported.
+
+## Future VM acceptance · persistent calendar timers
+
+The current OnActiveSec fixture exercises a relative timer and long-running
+writers. It does not cover missed calendar events. A later disposable VM
+test should pair OnCalendar and Persistent=true with a Type=oneshot writer.
+Record the original scheduler state, then cross a scheduled window while
+fenced. Assert zero writes throughout the fence and whenever verification
+is absent or fails, including a backend that exits zero on a stale revision.
+Only restore the previous state after explicit authorization and successful
+verification of the exact target. Require a new admitted attempt to test the
+declared catch-up behavior and check the write count for duplicate runs.
+A timer that began inactive must remain inactive. Measure daemon health,
+scheduler state and the oneshot result separately. A successful oneshot
+can already be inactive at observation time.
