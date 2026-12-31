@@ -225,7 +225,7 @@ class BackupTests(unittest.TestCase):
             real_sync(fd)
 
         with (
-            patch.object(sqlite_migrate, "AnsibleModule") as constructor,
+            patch("ansible.module_utils.basic.AnsibleModule") as constructor,
             patch("os.fsync", side_effect=inject),
         ):
             module = constructor.return_value
@@ -298,7 +298,7 @@ sys.exit(1)
 
         # Capture the reviewed local source's runtime spec only in this test.
         # The scanner never imports a collection or a consumer module.
-        with patch.object(sqlite_migrate, "AnsibleModule") as constructor:
+        with patch("ansible.module_utils.basic.AnsibleModule") as constructor:
             constructor.side_effect = SystemExit
             with self.assertRaises(SystemExit):
                 sqlite_migrate.main()
@@ -661,7 +661,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-lifecycle-0.7.0.tar.gz",
+            "./ansibler-lifecycle-0.8.0.tar.gz",
             "--offline",
             "-p",
             str(self.root),
@@ -802,7 +802,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
         manifest = package / "MANIFEST.json"
         for path, data in (
             (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
-            (manifest, manifest.read_text().replace("0.7.0", "0.5.1")),
+            (manifest, manifest.read_text().replace("0.8.0", "0.5.1")),
         ):
             old = path.read_bytes()
             try:
