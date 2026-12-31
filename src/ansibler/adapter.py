@@ -105,6 +105,15 @@ MODIFIERS = frozenset(
 )
 
 
+def _reserved_vars(value: Any) -> bool:
+    """Only direct variable bindings, including Ansible's list of mappings."""
+    if isinstance(value, list):
+        return any(_reserved_vars(item) for item in value)
+    return isinstance(value, dict) and any(
+        isinstance(key, str) and key.startswith("ansible_") for key in value
+    )
+
+
 def _node_keys(value: Any) -> bool:
     if isinstance(value, list):
         return any(_node_keys(item) for item in value)
@@ -157,7 +166,14 @@ class _Reader:
             if (
                 key in MODIFIERS
                 or key in ("vars_files", "vars_prompt", "fact_path")
-                or (key == "vars" and (_node_keys(raw[key]) or _dynamic(str(raw[key]))))
+                or (
+                    key == "vars"
+                    and (
+                        _reserved_vars(raw[key])
+                        or _node_keys(raw[key])
+                        or _dynamic(str(raw[key]))
+                    )
+                )
                 or (
                     play
                     and key not in (*SECTIONS, "roles", *PLAY_IMPORTS)

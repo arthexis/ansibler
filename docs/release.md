@@ -90,7 +90,12 @@ fact_path, templated inline variables and dynamic play attributes such
 as gather_facts. A literal collections list alone leaves a literal builtin
 FQCN unchanged. Inline vars in mapping or list form are inspected for
 reserved policy keys and direct host identity assignments including
-ansible_host. No inventory evaluation, prompt, variable file loading or
+ansible_host. Every direct inline variable binding with the `ansible_`
+prefix carries unresolved execution context (TASK003), even with a
+literal value. In declared phases this also blocks approval (PHASE003).
+NODE001 still applies to explicit host selection. Ordinary literal local
+variables remain allowed. The runtime must verify authority and group
+data and their effective values. No inventory evaluation, prompt, variable file loading or
 general variable resolution takes place. Implicit facts remain outside
 the evidence boundary.
 
