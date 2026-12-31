@@ -185,6 +185,7 @@ class Registry:
         return self.head(data, "status")
 
     def run(self, check: bool) -> dict[str, object]:
+        require(not self.pending)
         p = self.params
         require(os.geteuid() != 0)
         source = p["source_id"]
@@ -197,6 +198,7 @@ class Registry:
         payload = b""
         target: str | None = None
         if present:
+            require(isinstance(p["manifest"], dict))
             payload = encode(p["manifest"], source)
             validated = self.call(["validate", "-", "-M"], payload)
             require(validated["status"] == "validated" and validated["changed"] is False)
@@ -220,6 +222,7 @@ class Registry:
         require(result["changed"] is changed)
         require(self.head(result, "registered" if present else "withdrawn") == expected)
         require(self.status() == expected)
+        self.pending = False
         return dict(changed=changed, generation=expected[0], state=p["state"])
 
 
@@ -231,10 +234,10 @@ def main() -> None:
             binary=dict(type="path", required=True),
             binary_sha256=dict(type="str", required=True),
             ledger=dict(type="path", required=True),
-            generation=dict(type="int", required=True),
+            generation=dict(type="raw", required=True),
             source_id=dict(type="str", required=True),
             state=dict(type="str", choices=["present", "absent"], required=True),
-            manifest=dict(type="dict", no_log=True),
+            manifest=dict(type="raw", no_log=True),
         ),
         supports_check_mode=True,
     )

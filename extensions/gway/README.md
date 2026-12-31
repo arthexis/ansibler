@@ -49,8 +49,23 @@ locally before retry. Never infer success from exit zero. No automatic retry.
 The adapter limits stdin to 512 KiB and stdout to 8 KiB per call, drops
 stderr and bounds the exchange time. Treat paths and logs as private.
 
-Tests install the collection offline and exercise ansible-playbook with
-a synthetic pinned executable and JSON state. Its fixture digest is synthetic.
-A5 must independently exercise the pinned real binary and owner-side fence,
-alias retarget, ledger contention, restart and explicit rollback registration
-before any consumer adoption.
+The PR-only r9b job builds gway-remote from the exact source commit above
+using Cargo.lock. A disposable network-disabled container installs this
+collection offline. An unprivileged owner runs ansible-playbook with a fresh
+ledger. Only the fixture builder owns the two identical inert artifacts and
+retargets current between runs. Tests compare ledger bytes, inode and mtime,
+exercise writer contention, stale generations, validation, update and withdrawal.
+An installed-adapter fault injection drops the response after a real commit.
+A pending adapter refuses reuse. Across process boundaries the caller must
+persist uncertainty, consult status and explicitly authorize any further call.
+There is no automatic replay or durable cross-process guard in this module.
+
+Generation and manifest travel through Ansible as raw inputs to prevent
+automatic int/dict conversion. Only a JSON integer and a native mapping
+are accepted. Boolean generations, strings and floats are refused. The public
+check prediction cannot detect a same-byte alias retarget. Apply requires
+the private R9b recheck even on an apparent no-op.
+
+Synthetic tests complement the real CLI with malformed output and unavailable
+evidence. A5 still needs owner-side integration, restart and explicit rollback
+registration before consumer adoption.

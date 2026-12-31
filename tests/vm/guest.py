@@ -24,6 +24,7 @@ from collection.plugins.module_utils.lifecycle import (
     preview,
     rehearse,
 )
+from collection.plugins.module_utils.publication import Release, measure, publish
 from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
 from collection.plugins.module_utils.sqlite_cut import Cut, seal
 from collection.plugins.module_utils.unit_policy import UnitPolicy
@@ -529,7 +530,8 @@ def exercise(case: str, expected: str) -> None:
     record(state, result)
 
 
-SQL_CASES = ("dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
+OLD = b"fixture release A"
+SQL_CASES = ("dbpublish", "dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
 OWNER = 65534
 
 
@@ -602,6 +604,7 @@ def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
             receipt = fence / "migration.json"
             if sql.digest(receipt.read_bytes()) != approval:
                 os._exit(2)
+            expect(chain.revision == REV and chain.source == 1 and chain.target == 3)
             expected = sql.digest(db.read_bytes())
             backup, checksum = sql.verified_restore(store, chain, pin, A, expected)
             sql.identity(db)
@@ -703,6 +706,15 @@ class Database(Stoppable):
             matches_unit(k, v) for k, v in sqlite_units(self.state, spec).items()
         )
 
+    def compatible(self, cut: Cut, release: Release) -> bool:
+        require_guest()
+        return (
+            self.state.name == "dbpublish"
+            and cut.plan.active == sql.digest(OLD)
+            and release.manifest == self.pin
+            and release.requested == release.admitted == REV
+        )
+
     def confirm(self, cut: Cut, receipt: str) -> bool:
         require_guest()
         return (
@@ -754,7 +766,8 @@ def sql_case(case: str) -> None:
     reader = Database(ROOT / case)
     store = reader.store
     state = reader.state
-    PAYLOAD.write_bytes(CURRENT)
+    original = OLD if case == "dbpublish" else CURRENT
+    PAYLOAD.write_bytes(original)
     state.mkdir(mode=0o755)
     store.mkdir(mode=0o700)
     (store / "backups").mkdir(mode=0o700)
@@ -798,8 +811,9 @@ def sql_case(case: str) -> None:
         os.chown(store / name, OWNER, OWNER)
     pid, observed = (store / "running").read_text().split()
     expect(pid == ctl("show", "-p", "MainPID", "--value", service))
+    prior = sql.digest(original)
     plan = Plan(
-        reader.spec, REV, REV, sql.digest(PAYLOAD.read_bytes()), observed, reader.identity()
+        reader.spec, prior, prior, sql.digest(PAYLOAD.read_bytes()), observed, reader.identity()
     )
     cut = seal(state, plan, reader, A)
     expect(cut.running == (service, timer))
@@ -862,7 +876,19 @@ def sql_case(case: str) -> None:
         expect(not (state / "fence/consumed").exists())
     else:
         raise RuntimeError
-    if reader.success:
+    if case == "dbpublish":
+        packages = state / "packages"
+        packages.mkdir(0o700)
+        (packages / "baseline").mkdir(0o700)
+        (packages / "baseline/current").mkdir(0o700)
+        (packages / "baseline/current/run.py").write_bytes(original)
+        (packages / "live").symlink_to("baseline")
+        proof = publish(cut, reader, Release(REV, REV, actual, reader.pin), CURRENT)
+        expect(sql.digest((state / "fence/consumed/publication.json").read_bytes()) == proof)
+        expect(measure(packages, "pair", prior) == Measurement(REV, REV, True))
+        cut.check(reader)
+        record(state, "published A to B with compatible backup and both fences held")
+    elif reader.success:
         previous = cut.permit_probe(reader, B, actual)
         before = sql.digest(reader.db.read_bytes())
         with lease(case, B, previous):
@@ -890,6 +916,9 @@ def sql_blocked(case: str) -> None:
     require_guest()
     reader = Database(ROOT / case)
     expect((reader.state / "fence").is_dir() and (reader.store / "cut").is_dir())
+    if case == "dbpublish":
+        expect(measure(reader.state / "packages", "pair", sql.digest(OLD)).active == REV)
+        expect((reader.state / "fence/consumed/published_fenced").is_dir())
     before = sql.digest(reader.db.read_bytes())
     ctl("start", *reader.spec.order())
     expect(all(reader.inactive_empty(unit) for unit in reader.spec.order()))
