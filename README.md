@@ -21,7 +21,7 @@ python -m build --no-isolation
 python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
 cp requirements-runtime.txt wheelhouse/
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.5.0-py3-none-any.whl)"
+wheel="$(realpath dist/ansibler-0.6.0-py3-none-any.whl)"
 ansible-playbook -i localhost, ansible/install.yml \
   -e "ansibler_wheelhouse=$PWD/wheelhouse" \
   -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
@@ -54,7 +54,7 @@ ansibler check . --json
 
 The [consumer template](docs/consumer.md) creates a release declaration,
 three hook directories, migration instructions and a shared executable
-deploy.sh. Deployment operations are unavailable in this static release.
+deploy.sh. See [disposable lifecycle rehearsals](docs/lab.md) for plan, apply and status. Host deployments remain unavailable.
 
 ## Generate the installer into an existing project root
 

@@ -11,6 +11,16 @@ from tempfile import TemporaryDirectory
 
 
 def check(target: Path, machine: bool) -> int:
+    result = _scan(target, "json" if machine else "text")
+    if result.returncode in (0, 1):
+        return result.returncode
+    print(
+        "check failed: verify the target, scan limits and pinned dependencies", file=sys.stderr
+    )
+    return 2
+
+
+def _scan(target: Path, mode: str) -> subprocess.CompletedProcess[bytes]:
     with TemporaryDirectory(dir="/tmp") as work:
         config = Path(work) / "ansible.cfg"
         config.write_text("[defaults]\n")
@@ -22,7 +32,7 @@ def check(target: Path, machine: bool) -> int:
                 "-m",
                 "ansibler.check",
                 str(target.absolute()),
-                "json" if machine else "text",
+                mode,
             ],
             cwd=work,
             env={
@@ -31,17 +41,13 @@ def check(target: Path, machine: bool) -> int:
                 "PATH": "/usr/bin:/bin",
                 "ANSIBLE_CONFIG": str(config),
             },
+            stdout=subprocess.PIPE if mode == "lab" else None,
             stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=60,
             check=False,
         )
-    if result.returncode in (0, 1):
-        return result.returncode
-    print(
-        "check failed: verify the target, scan limits and pinned dependencies", file=sys.stderr
-    )
-    return 2
+    return result
 
 
 def _guard(event: str, args: tuple[object, ...]) -> None:
@@ -71,6 +77,19 @@ def _run() -> int:
         from .graph import scan
 
         graph = policy_check(validate(scan(Path(sys.argv[1])), contracts))
+    if sys.argv[2] == "lab":
+        from .declaration import Release
+        from .lab import schedule
+
+        if any(
+            d.level == "error" or d.rule not in {"REF002", "DEP004"} for d in graph.diagnostics
+        ):
+            return 1
+        (release,) = [
+            a.declaration for a in graph.artifacts if isinstance(a.declaration, Release)
+        ]
+        print(json.dumps(schedule(release)))
+        return 0
     errors = sum(d.level == "error" for d in graph.diagnostics)
     counts = {
         "files": len(graph.artifacts),

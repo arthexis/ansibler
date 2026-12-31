@@ -14,4 +14,4 @@ Use `ansibler init --template consumer-v1 --provider @provider@ --check`
 to compare with the seed. Custom edits count as conflicts and are preserved.
 Review upgrades in a fresh directory. Do not replace an existing launcher.
 The root deploy.sh requires a trusted canonical ANSIBLER_BIN pinned to
-Ansibler 0.5.0. All deployment operations are unsupported in this release.
+Ansibler 0.6.0. Only disposable --lab rehearsals are supported. Never point this starter at live services.
