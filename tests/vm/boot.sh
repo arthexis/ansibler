@@ -12,7 +12,7 @@ touch "$guest/etc/machine-id"
 chmod 1777 "$guest/tmp"
 cp src/ansibler/{__init__,evidence,local}.py "$guest/opt/ansibler/"
 mkdir -p "$guest/opt/collection/plugins/module_utils"
-cp collection/plugins/module_utils/{lifecycle,scheduler}.py "$guest/opt/collection/plugins/module_utils/"
+cp collection/plugins/module_utils/{lifecycle,scheduler,unit_policy}.py "$guest/opt/collection/plugins/module_utils/"
 cp tests/vm/guest.py "$guest/opt/"
 cat > "$guest/etc/systemd/system/ansibler-test.service" <<'UNIT'
 [Unit]

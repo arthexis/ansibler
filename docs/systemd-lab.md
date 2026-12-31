@@ -1,4 +1,4 @@
-# A2b4a · local readback and the disposable systemd experiment
+# A2b4b · local readback and the disposable systemd experiment
 
 The wheel exposes an internal Python interface in ansibler.local. A trusted
 controller supplies the requested and admitted digest and a reader under
@@ -90,27 +90,27 @@ retention and host receipts still need separate review. A failed test
 discards the guest. No repair or adoption is attempted. First installation,
 database migrations, activation and recovery remain unsupported.
 
-## A2b4a · one missed calendar window
+## A2b4b · multiple missed calendar windows
 
-Collection 0.3.0 adds an internal scheduler adapter. The trusted controller
+Collection 0.4.0 adds an internal scheduler adapter. The trusted controller
 owns the policy, reader, authorizations and private state tree. The only
 systemd implementation is the isolated test guest. Neither signed evidence
 transport nor the installed deploy launcher gains a new input mode.
 
-A Calendar declares up to 16 logical timer names, an absolute UTC window,
+A Calendar declares up to 16 logical timer names, up to 16 ordered UTC windows,
 one admitted digest and mandatory single catch-up. The same specification
 generates the guest fragments and expected bytes. The guest checks owner,
 mode, fragment location, load status, pending reload, drop-ins and the
 baseline daemon fragment. The fixture schedules one additional far-future
 occurrence to keep the timer waiting after the missed event. It does not
-wait for or certify that second occurrence.
+wait for or certify that future occurrence.
 
 * Before the window, pause requires an exact healthy baseline and idle
   jobs. It records a digest over policy, cut attempt, store identity,
   scheduler states and counters, then stops only previously active timers.
   The controller retains the snapshot in memory. A lost snapshot blocks
   continuation. The synced paused receipt precedes publication of ready.
-* After the window, resume requires a fresh authorization for that snapshot
+* After the last window, resume requires a fresh authorization for that snapshot
   and revision. An exclusive lock serializes checks. The controller consumes
   each authorization once, with at most four checks. Missing, stale or
   unhealthy daemon evidence leaves timers stopped. A verified retry uses
@@ -128,13 +128,32 @@ wait for or certify that second occurrence.
   the complete acknowledgement. Missing acknowledgement never proves
   completion. Diagnostics are bounded categories, not raw command output.
 
-The guest checks zero job writes after the missed window and stale
+The guest holds an already dispatched oneshot until pause rejects it without
+creating a fence. The job then drains cooperatively. With scheduling paused,
+the guest moves its realtime clock forward and backward by 120 seconds
+and checks that neither probe consumes authorization. Seven seconds after
+the final window, a separate four-second backward step leaves realtime
+past that window with measured offset drift below minus two seconds.
+The guest asserts both conditions before resume, then checks refusal,
+unchanged receipt, unused authorization, stopped timers and zero writes.
+It restores the clock and rechecks the same snapshot before reusing the
+authorization for the stale revision probe. Restoration requires
+the sampled realtime minus monotonic offset to stay within two seconds of
+the snapshot. This cannot detect a transient jump between samples.
+
+The guest checks zero job writes after three missed windows and stale
 verification, then exactly one after fresh approval and again after reboot.
 The fixture stops the timer after observing restoration. This experiment
-does not demonstrate arbitrary recurring schedules, clock jumps, several
-missed events, continuous scheduler availability or power-loss recovery.
+does not demonstrate arbitrary recurring schedules, hostile clock sources,
+continuous scheduler availability or power-loss recovery.
 
 ## Process-bound guest permission
+
+The controller rechecks the ordered lifecycle receipt before restart.
+The guest requires the matching final authorization event, creates an
+exclusive issued directory for that attempt and syncs the fence directory
+before exposing a permit. The interrupted case checks this marker after
+reboot. A consumed attempt cannot be reused if publication fails.
 
 Both fixtures derive the same unit condition. A volatile permit points
 through the controller's open directory descriptor in procfs to a random
@@ -144,3 +163,16 @@ allow a new systemd start. Reboot removes the volatile link. The persistent
 fence and attempt receipt remain. This assumes the trusted, isolated guest
 and protected runtime directories. It does not revoke an already dispatched
 job, recover a killed controller, or authorize production restarts.
+
+## Effective policy subset
+
+UnitPolicy derives both the query and expected values from the same
+trusted generated fragment used for installation. Alongside file checks,
+compare systemd's loaded identity and path, load and reload state, absence
+of drop-ins, service type, executable and argument vector, ReadWritePaths,
+timer target and persistence. Missing, duplicate or divergent results
+block admission. Only the simple generated syntax is supported. Calendar
+expressions and unit conditions are checked as file bytes and exercised
+in the guest. Their complete effective semantics are not decoded.
+The fixture supplies the trusted package. Authenticating arbitrary
+packages and enforcing a complete systemd sandbox remain future work.

@@ -46,7 +46,7 @@ class Probe:
         return self.value
 
     @contextmanager
-    def restart(self, order: tuple[str, ...]) -> Iterator[int]:
+    def restart(self, order: tuple[str, ...], attempt: str) -> Iterator[int]:
         self.started = True
         yield 0
 
@@ -104,3 +104,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(self.reader.stops)
         self.assertTrue((self.root / "fence").exists())
         self.assertFalse((self.root / "fence/complete").exists())
+
+    def test_truncated_history_blocks_restart(self) -> None:
+        def truncate(seconds: float) -> None:
+            path = self.root / "fence/receipt"
+            path.write_text(path.read_text().splitlines()[0] + "\n")
+
+        with patch(
+            "collection.plugins.module_utils.lifecycle.time.sleep", side_effect=truncate
+        ):
+            self.assertEqual(rehearse(self.plan, self.reader, self.root, ATTEMPT), "incomplete")
+        self.assertFalse(self.reader.started)

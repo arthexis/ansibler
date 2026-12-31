@@ -12,8 +12,16 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ansibler.local import Measurement
-from collection.plugins.module_utils.lifecycle import Plan, Topology, binding, preview, rehearse
+from collection.plugins.module_utils.lifecycle import (
+    Plan,
+    Refused,
+    Topology,
+    binding,
+    preview,
+    rehearse,
+)
 from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
+from collection.plugins.module_utils.unit_policy import UnitPolicy
 
 ROOT = Path("/var/lib/ansibler-test")
 UNITS = Path("/etc/systemd/system")
@@ -87,9 +95,9 @@ def fragments(state: Path, spec: Topology) -> dict[str, str]:
         for dep in dict(spec.services)[target]:
             policy += f"Requires={dep}.service\nAfter={dep}.service\n"
         if unit == TIMER:
-            policy += f"[Timer]\nOnActiveSec=1s\nAccuracySec=100ms\nUnit={target}.service\n"
+            policy += f"[Timer]\nPersistent=false\nOnActiveSec=1s\nAccuracySec=100ms\nUnit={target}.service\n"
         else:
-            policy += f"[Service]\nExecStart=/usr/bin/python3 -B {__file__} {unit}\nTimeoutStopSec=5\n"
+            policy += f"[Service]\nReadWritePaths={ROOT}\nExecStart=/usr/bin/python3 -B {__file__} {unit}\nTimeoutStopSec=5\n"
             if state.name == "deadline" and unit == WRITERS[-1]:
                 policy += "TimeoutStopSec=1\nExecStop=/usr/bin/sleep 10\n"
         result[unit] = policy
@@ -170,32 +178,29 @@ def matches_unit(unit: str, expected: str) -> bool:
         or path.read_text() != expected
     ):
         return False
-    data = ctl(
-        "show",
-        "--all",
-        "-p",
-        "FragmentPath,DropInPaths,NeedDaemonReload,LoadState",
-        unit,
-    )
-    attrs = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
-    if (
-        attrs.get("FragmentPath") != str(path)
-        or attrs.get("DropInPaths") != ""
-        or attrs.get("NeedDaemonReload") != "no"
-        or attrs.get("LoadState") != "loaded"
-    ):
-        return False
-    return True
+    policy = UnitPolicy(path, expected)
+    return policy.matches(ctl("show", "--all", "-p", ",".join(policy.expected()), unit))
 
 
 @contextmanager
-def lease(case: str) -> Iterator[None]:
+def lease(case: str, attempt: str) -> Iterator[None]:
     """A dangling link cannot authorize starts once the controller dies."""
     require_guest()
     expect(
         case
         in {"normal", "unhealthy", "stale", "missing", "deadline", "interrupted", "calendar"}
     )
+    fence = ROOT / case / "fence"
+    event = "authorized" if case == CAL.name else "restart"
+    expect(len(attempt) == 32 and all(c in "0123456789abcdef" for c in attempt))
+    expect((fence / "receipt").read_text().splitlines()[-1] == event + " " + attempt)
+    # A crash after consumption must never grant a second lease.
+    (fence / ("issued-" + attempt)).mkdir(mode=0o700)
+    fd = os.open(fence, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     permit = Path("/run") / (case + ".permit")
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         token = secrets.token_hex(16)
@@ -219,8 +224,8 @@ CALENDAR_NAMES = ("fixture-calendar", "fixture-disabled")
 def schedule_files(policy: Calendar) -> dict[str, str]:
     policy.validate()
     dates = "".join(
-        time.strftime("OnCalendar=%Y-%m-%d %H:%M:%S UTC\n", time.gmtime(policy.window + offset))
-        for offset in (0, 3600)
+        time.strftime("OnCalendar=%Y-%m-%d %H:%M:%S UTC\n", time.gmtime(window))
+        for window in (*policy.windows, policy.windows[-1] + 3600)
     )
     guard = condition(CAL)
     result = {}
@@ -233,7 +238,7 @@ def schedule_files(policy: Calendar) -> dict[str, str]:
         )
         result[name + ".service"] = (
             guard
-            + f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -B {__file__} once {name}\n"
+            + f"[Service]\nReadWritePaths={CAL}\nType=oneshot\nExecStart=/usr/bin/python3 -B {__file__} once {name}\n"
         )
     return result
 
@@ -292,9 +297,11 @@ class CalendarGuest:
 
     def enable_previous(self, names: tuple[str, ...], attempt: str) -> None:
         require_guest()
-        with (CAL / "authorized").open("x") as stream:
-            stream.write(attempt)
-        with lease(CAL.name):
+        with lease(CAL.name, attempt):
+            with (CAL / "authorized").open("x") as stream:
+                stream.write(attempt)
+                stream.flush()
+                os.fsync(stream.fileno())
             for name in names:
                 ctl("start", name + ".timer")
             for _ in range(60):
@@ -319,7 +326,8 @@ def calendar_case() -> None:
     PAYLOAD.write_bytes(CURRENT)
     install(CAL)
     ctl("start", WRITERS[0])
-    policy = Calendar(CALENDAR_NAMES, int(time.time()) + 35, REV, True)
+    first = int(time.time()) + 55
+    policy = Calendar(CALENDAR_NAMES, first, REV, True, (first + 3, first + 6))
     for name in policy.names:
         (CAL / name).touch()
     for unit, body in schedule_files(policy).items():
@@ -330,14 +338,71 @@ def calendar_case() -> None:
     expect(ctl("show", "-p", "Persistent", "--value", timer) == "yes")
     expect(ctl("show", "-p", "Type", "--value", policy.names[0] + ".service") == "oneshot")
     reader = CalendarGuest(policy)
+    hold = CAL / "hold"
+    hold.touch()
+    ctl("--no-block", "start", policy.names[0] + ".service")
+    for _ in range(100):
+        if (CAL / "started").exists():
+            break
+        time.sleep(0.1)
+    expect((CAL / "started").exists())
+    try:
+        pause(policy, reader, CAL, A)
+    except Refused:
+        expect(not (CAL / "fence").exists() and reader.running(policy.names[0]))
+        expect(not reader.idle(policy.names[0]))
+    else:
+        raise RuntimeError
+    hold.unlink()
+    for _ in range(30):
+        if reader.idle(policy.names[0]):
+            break
+        time.sleep(0.2)
+    expect((CAL / "drained").exists() and reader.idle(policy.names[0]))
+    record(CAL, "active job blocked then drained")
     snap = pause(policy, reader, CAL, A)
     expect(snap.running == policy.names[:1] and snap.counts == (0, 0))
     expect(time.time() < policy.window)
-    time.sleep(max(0, policy.window + 2 - time.time()))
-    expect(time.time() > policy.window)
+    base = time.time() - time.monotonic()
+    try:
+        for shift in (120, -120):
+            require_guest()
+            time.clock_settime(time.CLOCK_REALTIME, base + time.monotonic() + shift)
+            try:
+                resume(snap, Authorization(snap.digest(), B, REV), reader, CAL)
+            except Refused:
+                expect(not (CAL / "fence" / B).exists())
+            else:
+                raise RuntimeError
+    finally:
+        require_guest()
+        time.clock_settime(time.CLOCK_REALTIME, base + time.monotonic())
+    record(CAL, "clock forward backward blocked")
+    time.sleep(max(0, policy.windows[-1] + 7 - time.time()))
+    snap.check_clock()
+    receipt = CAL / "fence" / "receipt"
+    before = receipt.read_bytes()
+    try:
+        require_guest()
+        time.clock_settime(time.CLOCK_REALTIME, time.time() - 4)
+        now = time.time()
+        expect(now > policy.windows[-1])
+        expect(now - time.monotonic() - snap.offset < -2.0)
+        try:
+            resume(snap, Authorization(snap.digest(), B, REV), reader, CAL)
+        except Refused:
+            expect(not (CAL / "fence" / B).exists() and receipt.read_bytes() == before)
+            expect(all(reader.writes(n) == 0 and not reader.running(n) for n in policy.names))
+        else:
+            raise RuntimeError
+    finally:
+        require_guest()
+        time.clock_settime(time.CLOCK_REALTIME, base + time.monotonic())
+    snap.check_clock()
+    record(CAL, "post-window negative drift blocked unused zero")
     ctl("start", policy.names[0] + ".service")
     expect(all(reader.writes(n) == 0 for n in policy.names))
-    record(CAL, "window zero")
+    record(CAL, "three windows zero")
     PAYLOAD.write_bytes(b"stale")
     expect(
         resume(snap, Authorization(snap.digest(), B, REV), reader, CAL) == "revision_mismatch"
@@ -389,11 +454,11 @@ class Guest:
         )
 
     @contextmanager
-    def restart(self, order: tuple[str, ...]) -> Iterator[int]:
+    def restart(self, order: tuple[str, ...], attempt: str) -> Iterator[int]:
         require_guest()
         expect(order == SPEC.order())
         case = self.state.name
-        with lease(case):
+        with lease(case, attempt):
             if case == "interrupted":
                 os.kill(os.getpid(), signal.SIGKILL)
             try:
@@ -443,6 +508,14 @@ def main() -> None:
         if unit == "once":
             name = sys.argv[2]
             expect(name in CALENDAR_NAMES)
+            if (CAL / "hold").exists():
+                (CAL / "started").touch()
+                for _ in range(450):
+                    if not (CAL / "hold").exists():
+                        (CAL / "drained").touch()
+                        return
+                    time.sleep(0.1)
+                raise TimeoutError
             with (CAL / name).open("a") as output:
                 output.write(
                     (CAL / "authorized").read_text() + "\n"
@@ -462,6 +535,7 @@ def main() -> None:
                 time.sleep(0.1)
     if ROOT.exists():
         state = ROOT / "interrupted"
+        expect((state / "fence" / ("issued-" + A)).is_dir())
         receipt = (state / "fence" / "receipt").read_text()
         expect(
             receipt.splitlines()
@@ -469,6 +543,7 @@ def main() -> None:
                 binding(Plan(SPEC, REV, REV, REV, REV, str(ROOT.stat().st_ino)), A),
                 "cut",
                 "quiesced",
+                "restart " + A,
             ]
         )
         expect(BOOT.read_text().strip() != (ROOT / "boot").read_text())
