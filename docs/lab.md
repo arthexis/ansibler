@@ -3,7 +3,7 @@
 The installed 0.6.0 CLI runs a one-shot Linux process rehearsal. It never
 activates an application. Use an unprivileged trusted controller, a private
 local filesystem with flock and directory fsync, and a stable project tree
-without concurrent editors. Keep the state parent under operator control.
+without concurrent editors. All three operations refuse effective UID 0 before opening the lab. Keep the state parent under operator control.
 A lab is one directory inode. Another directory is an independent experiment
 with entirely separate children. No fence protects an external service.
 
@@ -55,9 +55,9 @@ location and lab identity. It detects drift but cannot authenticate a signer.
 
 Apply locks the directory, recomputes the plan and persists an exclusive
 attempt marker before spawning any worker. The marker binds the location,
-lab identity, random attempt and approved digest. Directory markers plus
-parent fsync retain the last phase independently of stdout. Status reads a
-point-in-time prefix even during apply. A nonempty lab rejects every later
+lab identity, random attempt and approved digest. Status takes a nonblocking shared
+lock. While apply holds the exclusive lock, status reports busy, fenced
+and exit 1 even if terminal markers are already visible. A nonempty lab rejects every later
 apply, including an interrupted A → B → A sequence. Preserve interrupted
 state for inspection. No retry, adoption or automatic cleanup of receipts.
 
@@ -71,6 +71,25 @@ state for inspection. No retry, adoption or automatic cleanup of receipts.
    requires successful teardown. No worker is intended to survive the CLI.
    On parent death the pipes close. An interrupted receipt cannot prove
    cleanup. A completed receipt describes past evidence, never live health.
+
+### Interpreting the final receipt
+
+Progress markers describe observed steps. A visible directory alone cannot
+establish that its parent fsync returned successfully. After the final
+workers exit successfully, apply creates stop_observed and syncs the lab
+directory. Only after that sync returns and cleanup succeeds does it
+publish complete under the same exclusive lock. A reader requires the
+entire ordered prefix including stop_observed and complete. Older receipts
+without the stop evidence cannot establish completion.
+
+A failed or interrupted sync can leave stop_observed visible. Without
+complete, status returns 1 and keeps the attempt fenced for inspection.
+The complete acknowledgement itself is deliberately unsynced. A crash
+can lose it even after a successful apply. That gives an incomplete result
+on restart. When present, it attests to the prior successful sync under
+the private, trusted filesystem assumption. It makes no claim about
+delivery of the final CLI output, the CLI exit code after publication,
+or the current state of any service.
 
 ## Remaining work against a Python consumer
 

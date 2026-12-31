@@ -1,5 +1,6 @@
 """Through the installed wheel and the unmodified generated launcher."""
 
+import errno
 import fcntl
 import json
 import os
@@ -9,7 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from ansibler.deploy import deploy
 from ansibler.lab import Workers
 
 
@@ -66,11 +69,75 @@ class Lab(unittest.TestCase):
         fd = os.open(self.lab, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertEqual(self.call("status", code=1)["error"], "busy")
             result = self.call("apply", "--approve", "0" * 64, code=1)
             self.assertEqual(result["error"], "busy")
             self.assertFalse(list(self.lab.iterdir()))
         finally:
             os.close(fd)
+
+    def args(self, op: str) -> list[str]:
+        approval = ["--approve", "a" * 64] if op == "apply" else []
+        return ["--declaration", str(self.path), "--", op, "--lab", str(self.lab), *approval]
+
+    def test_root_refused_before_open(self) -> None:
+        with (
+            patch("ansibler.deploy.os.geteuid", return_value=0),
+            patch("ansibler.deploy.os.open") as opened,
+            patch("ansibler.deploy.plan") as scan,
+            patch("ansibler.deploy.mark") as mark,
+            patch("ansibler.deploy.Workers") as workers,
+        ):
+            for op in ("plan", "apply", "status"):
+                self.assertEqual(deploy(self.args(op)), 1)
+            for operation in (opened, scan, mark, workers):
+                operation.assert_not_called()
+        self.assertFalse(list(self.lab.iterdir()))
+
+    def final_sync(self, failure: BaseException | None) -> int:
+        sync = os.fsync
+        observed = False
+
+        def intercept(fd: int) -> None:
+            nonlocal observed
+            if "stop_observed" in os.listdir(fd):
+                observed = True
+                self.assertNotIn("complete", os.listdir(fd))
+                # Hold apply inside the sync boundary while a separate CLI reads.
+                busy = self.call("status", code=1)
+                self.assertEqual(busy["error"], "busy")
+                self.assertTrue(busy["fenced"])
+                if failure:
+                    raise failure
+            sync(fd)
+
+        with (
+            patch("ansibler.deploy.plan", return_value={"digest": "a" * 64, "start": ["api"]}),
+            patch("ansibler.deploy.os.fsync", side_effect=intercept),
+        ):
+            code = deploy(self.args("apply"))
+        self.assertTrue(observed)
+        return code
+
+    def test_terminal_sync_eio(self) -> None:
+        self.assertEqual(self.final_sync(OSError(errno.EIO, "sync failed")), 1)
+        state = self.call("status", code=1)
+        self.assertTrue(state["fenced"])
+        self.assertEqual(state["phase"], "stop_observed")
+        self.assertNotEqual(state["next_action"], "none")
+        self.assertFalse((self.lab / "complete").exists())
+        self.assertEqual(self.call("apply", "--approve", "a" * 64, code=1)["error"], "occupied")
+
+    def test_interrupted_terminal_sync(self) -> None:
+        self.assertEqual(self.final_sync(KeyboardInterrupt()), 1)
+        self.assertTrue(self.call("status", code=1)["fenced"])
+
+    def test_terminal_publication(self) -> None:
+        self.assertEqual(self.final_sync(None), 0)
+        self.assertEqual(self.call("status")["phase"], "complete")
+        # Simulate losing only the unsynced acknowledgement on restart.
+        (self.lab / "complete").rmdir()
+        self.assertTrue(self.call("status", code=1)["fenced"])
 
     def test_cycle(self) -> None:
         self.assertEqual(self.call("status")["phase"], "empty")

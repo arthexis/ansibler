@@ -16,7 +16,7 @@ from .check import _scan
 from .lab import Workers
 from .scaffold import DIRECTORY, _resources
 
-STEPS = ("pre_cut", "cut", "quiesced", "post_cut", "healthy", "complete")
+STEPS = ("pre_cut", "cut", "quiesced", "post_cut", "healthy", "stop_observed", "complete")
 
 
 def plan(path: Path, identity: str) -> dict[str, Any]:
@@ -116,7 +116,7 @@ def rehearse(fd: int, binding: str, digest: str, order: list[str]) -> int:
     mark(fd, f"{binding}-{attempt}-{digest}")
     workers = Workers()
     try:
-        for step in STEPS:
+        for step in STEPS[:-1]:
             if step in {"pre_cut", "cut", "post_cut"}:
                 mark(fd, step)
                 report(attempt=attempt, phase=step)
@@ -128,7 +128,7 @@ def rehearse(fd: int, binding: str, digest: str, order: list[str]) -> int:
             elif step == "healthy":
                 workers.verify(order)
                 mark(fd, step)
-            elif step == "complete":
+            elif step == "stop_observed":
                 workers.stop(order)
                 mark(fd, step)
             else:
@@ -136,6 +136,9 @@ def rehearse(fd: int, binding: str, digest: str, order: list[str]) -> int:
                 mark(fd, step)
     finally:
         workers.cleanup()
+    # Publish only after the stop evidence passed its directory fsync.
+    # Loss of this acknowledgement leaves the lab conservatively fenced.
+    os.mkdir("complete", 0o700, dir_fd=fd)
     return status(fd, binding)
 
 
@@ -155,6 +158,9 @@ def deploy(args: list[str]) -> int:
                 usage="plan|status --lab DIR or apply --lab DIR --approve DIGEST",
             )
             return 2
+    if os.geteuid() == 0:
+        report(error="unprivileged_controller_required")
+        return 1
     try:
         path, lab = Path(source), Path(target)
         if (
@@ -172,9 +178,9 @@ def deploy(args: list[str]) -> int:
                 raise ValueError
             identity = f"{info.st_dev}:{info.st_ino}"
             binding = hashlib.sha256(json.dumps([str(path), identity]).encode()).hexdigest()
+            fcntl.flock(fd, (fcntl.LOCK_EX if op == "apply" else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             if op == "status":
                 return status(fd, binding)
-            fcntl.flock(fd, (fcntl.LOCK_EX if op == "apply" else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             if os.listdir(fd):
                 report(error="occupied", next_action="status")
                 return 1
@@ -188,7 +194,7 @@ def deploy(args: list[str]) -> int:
         finally:
             os.close(fd)
     except BlockingIOError:
-        report(error="busy", next_action="status")
+        report(error="busy", fenced=True, next_action="status")
         return 1
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
         report(error="gate_or_execution_failed", next_action="inspect_lab")
