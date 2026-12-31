@@ -36,6 +36,12 @@ class GuestIsolationTests(unittest.TestCase):
                     lambda: guest.record(state, "unused"),
                     lambda: guest.exercise("normal", "verified"),
                     guest.calendar_case,
+                    lambda: guest.Database(state),
+                    lambda: guest.sql_child(state,"seed",""),
+                    lambda: guest.sql_case("dbok"),
+                    lambda: guest.sql_blocked("dbeio"),
+                    lambda: guest.writer("dbkill"),
+                    lambda: guest.await_file(state),
                     lambda: guest.lease("calendar", guest.A).__enter__(),
                     guest.main,
                 ):

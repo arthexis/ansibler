@@ -184,6 +184,6 @@ cut after the SQLite commit and after the module exits.
 ## Further increments
 
 A3b2 adds [controlled recovery](recovery.md) in collection 0.7.0.
-Ordinary migration still refuses all sidecars. A3b3 must establish
-effective systemd fencing and independent restart authorization.
+Ordinary migration still refuses all sidecars. A3b3 rehearses
+effective systemd fencing and independent read-only probe authorization in the [guest](systemd-lab.md).
 New installs, multiple upgrades and activation remain separate.

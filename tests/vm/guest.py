@@ -433,7 +433,18 @@ def calendar_case() -> None:
     ctl("stop", timer, WRITERS[0])
 
 
-class Guest:
+class Stoppable:
+    def stop(self, unit: str) -> None:
+        ctl("stop", unit)
+
+    def inactive_empty(self, unit: str) -> bool:
+        group = group_events(unit)
+        return active(unit) == "inactive" and (
+            not group.exists() or "populated 0" in group.read_text().splitlines()
+        )
+
+
+class Guest(Stoppable):
     def __init__(self, state: Path) -> None:
         require_guest()
         self.state = state
@@ -458,15 +469,6 @@ class Guest:
     def counter(self, writer: str) -> int:
         require_guest()
         return (ROOT / (writer + ".service")).stat().st_size
-
-    def stop(self, unit: str) -> None:
-        ctl("stop", unit)
-
-    def inactive_empty(self, unit: str) -> bool:
-        group = group_events(unit)
-        return active(unit) == "inactive" and (
-            not group.exists() or "populated 0" in group.read_text().splitlines()
-        )
 
     @contextmanager
     def restart(self, order: tuple[str, ...], attempt: str) -> Iterator[int]:
@@ -541,9 +543,10 @@ def writer(case: str) -> None:
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(fd, fcntl.LOCK_SH)
     db = store / sql.DB
+    (store / "running").write_text(f"{os.getpid()} {sql.digest(PAYLOAD.read_bytes())}")
     if os.path.lexists(store / "cut"):
         with closing(sql.connect(db, "ro")) as conn:
-            sql.verify(conn, 2, time.monotonic() + 20)
+            sql.verify(conn, 3, time.monotonic() + 20)
             expect(conn.execute("SELECT * FROM events").fetchall() == [(42,)])
         (store / "probed").touch()
     else:
@@ -575,7 +578,8 @@ def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
             chain = sql.contract(store, pin, A)
             fence = store / "cut"
             receipt = fence / "migration.json"
-            expect(sql.digest(receipt.read_bytes()) == approval)
+            if sql.digest(receipt.read_bytes()) != approval:
+                os._exit(2)
             expected = sql.digest(db.read_bytes())
             backup, checksum = sql.verified_restore(store, chain, pin, A, expected)
             sql.identity(db)
@@ -586,6 +590,17 @@ def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
             expect(result["state"] == "clone_verified")
         else:
             expect(action == "migrate")
+            # Force dirty pages onto disk before killing this tiny transaction.
+            # Only the disposable child changes its own connection cache.
+            original_connect = sql.connect
+
+            def limited(path: Path, mode: str) -> sqlite3.Connection:
+                conn = original_connect(path, mode)
+                if state.name == "dbkill" and path == db and mode == "rw":
+                    conn.execute("PRAGMA cache_size=1")
+                return conn
+
+            sql.connect = limited
             original = sql.write
 
             def interrupt(path: Path, data: dict[str, object]) -> None:
@@ -617,9 +632,10 @@ def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
         os._exit(1)
 
 
-class Database(Guest):
+class Database(Stoppable):
     def __init__(self, state: Path) -> None:
-        super().__init__(state)
+        require_guest()
+        self.state = state
         expect(state in tuple(ROOT / c for c in SQL_CASES))
         name = state.name
         self.spec = Topology(((name, ()),), ((name, name), (name + "-idle", name)), (name,))
@@ -653,7 +669,7 @@ class Database(Guest):
         return (
             self.success
             and cut.attempt == A
-            and cut.plan.requested == REV
+            and cut.plan.requested == sql.digest(PAYLOAD.read_bytes())
             and sql_child(self.state, "confirm", self.pin, receipt) == 0
         )
 
@@ -672,6 +688,7 @@ def sql_case(case: str) -> None:
     reader = Database(ROOT / case)
     store = reader.store
     state = reader.state
+    PAYLOAD.write_bytes(CURRENT)
     state.mkdir(mode=0o755)
     store.mkdir(mode=0o700)
     (store / "backups").mkdir(mode=0o700)
@@ -686,6 +703,7 @@ def sql_case(case: str) -> None:
     await_file(store / "written")
     baseline = sql.digest(reader.db.read_bytes())
     statement = b"CREATE TABLE extra(id INTEGER);"
+    second = b"CREATE TABLE detail(k INTEGER);"
     manifest = dict(
         schema="sqlite-v2",
         revision=REV,
@@ -695,16 +713,27 @@ def sql_case(case: str) -> None:
         protocol="directory-flock-v1",
         writers=list(reader.spec.order()),
         source=1,
-        target=2,
+        target=3,
         source_sha256=baseline,
-        migrations=[dict(id="extra", source=1, target=2, sha256=sql.digest(statement))],
+        migrations=[
+            dict(id="extra", source=1, target=2, sha256=sql.digest(statement)),
+            dict(id="detail", source=2, target=3, sha256=sql.digest(second)),
+        ],
     )
     payload = json.dumps(manifest).encode()
     reader.pin = sql.digest(payload)
-    for name, data in (("migration.json", payload), ("extra.sql", statement)):
+    for name, data in (
+        ("migration.json", payload),
+        ("extra.sql", statement),
+        ("detail.sql", second),
+    ):
         (store / name).write_bytes(data)
         os.chown(store / name, OWNER, OWNER)
-    plan = Plan(reader.spec, REV, REV, REV, REV, reader.identity())
+    pid, observed = (store / "running").read_text().split()
+    expect(pid == ctl("show", "-p", "MainPID", "--value", service))
+    plan = Plan(
+        reader.spec, REV, REV, sql.digest(PAYLOAD.read_bytes()), observed, reader.identity()
+    )
     cut = seal(state, plan, reader, A)
     expect(cut.running == (service, timer))
     ctl("start", service, timer, idle)
@@ -716,6 +745,11 @@ def sql_case(case: str) -> None:
     cut.check(reader)
     if case == "dbkill":
         expect(result == -signal.SIGKILL and (store / "store.sqlite-journal").exists())
+        expect(
+            (store / "store.sqlite-journal").read_bytes()[:8]
+            == bytes.fromhex("d9d505f920a163d7")
+        )
+        expect(sql.digest(reader.db.read_bytes()) != baseline)
         info = reader.db.stat()
         ticket = dict(
             operation="recover_clone",
@@ -758,6 +792,8 @@ def sql_case(case: str) -> None:
         with lease(case, B):
             ctl("start", *previous)
             await_file(store / "probed")
+            pid, observed = (store / "running").read_text().split()
+            expect(pid == ctl("show", "-p", "MainPID", "--value", service) and observed == REV)
             expect(reader.active(service) and reader.active(timer) and not reader.active(idle))
             ctl("stop", timer, service)
         expect(before == sql.digest(reader.db.read_bytes()))
