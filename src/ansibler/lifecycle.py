@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .declaration import Release, Store, Timer
+from .declaration import PHASES, Release, Store, Timer
 from .effects import Effect, InvalidEffect, Observation, Pin, Resource, describe, reviewed
 from .model import Graph
 from .policy import check
@@ -89,6 +89,11 @@ def analyze(
     declarations = [a.declaration for a in graph.artifacts if a.kind == "declaration"]
     if declarations != [release] or set(references) != {h.path for h in release.hooks}:
         raise InvalidEffect("LIFE001")
+    # Implicit migration hooks are appended outside phase order by the decoder.
+    # A future adapter must establish their position relative to explicit cut tasks.
+    phases = [h.phase for h in release.hooks]
+    if release.migrations or phases != sorted(phases, key=PHASES.index):
+        raise InvalidEffect("LIFE004")
     pins = {s.pin for s in authority.steps}
     if not pins or pins != descriptors.keys() or len({p.fqcn for p in pins}) != len(pins):
         raise InvalidEffect("LIFE001")

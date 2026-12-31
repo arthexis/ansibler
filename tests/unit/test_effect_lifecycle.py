@@ -31,7 +31,7 @@ INSPECT = "".join(TASKS.splitlines(keepends=True)[:3])
 
 
 def fixture(
-    version: int = 2, post: str = INSPECT, target: str = "ledger"
+    version: int = 2, post: str = INSPECT, target: str = "ledger", implicit: bool = False
 ) -> tuple[Authority, Graph]:
     data = dict(
         version=version,
@@ -46,6 +46,17 @@ def fixture(
         entrypoints=[],
         hooks={"pre_cut": [PRE], "cut": [CUT], "post_cut": [POST]},
     )
+    if implicit:
+        data.update(
+            migrations={
+                "ledger": {
+                    "source": 1,
+                    "target": 2,
+                    "gates": ["fence", "quiesce", "backup", "verify", "rollback_ready"],
+                }
+            },
+            hooks={"pre_cut": [PRE], "cut": [], "post_cut": [POST]},
+        )
     if version == 2:
         data.update(
             authority={"profile": "lab", "paths": {"ledger": "db", "second": "other"}},
@@ -61,11 +72,19 @@ def fixture(
             replace(baseline, hook=POST),
         ),
     )
+    cut = CUT
+    if implicit:
+        cut = authority.release.migrations[0].hook
+        pre, inspect, update, after = authority.steps
+        authority = replace(
+            authority, steps=(pre, after, replace(inspect, hook=cut), replace(update, hook=cut))
+        )
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "hooks").mkdir()
+        (root / cut).parent.mkdir(parents=True, exist_ok=True)
         (root / "release.yml").write_text(json.dumps(data))
-        for path, text in ((PRE, INSPECT), (CUT, TASKS), (POST, post)):
+        for path, text in ((PRE, INSPECT), (cut, TASKS), (POST, post)):
             (root / path).write_text(text.replace("ledger", target))
         return authority, scan(root)
 
@@ -150,3 +169,17 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIsNone(result.pending[0].store)
                 with self.assertRaisesRegex(InvalidEffect, "EFFECT005"):
                     analyze(fixture()[1], policy, {pin: raw}, refs)
+
+    def test_implicit_cut_after_readback_is_unsupported(self) -> None:
+        for version in (1, 2):
+            with self.subTest(version=version):
+                authority, graph = fixture(version=version, implicit=True)
+                release = authority.release
+                self.assertEqual(
+                    [h.phase for h in release.hooks], ["pre_cut", "post_cut", "cut"]
+                )
+                refs = {PRE: OBSERVE, POST: OBSERVE, release.migrations[0].hook: REFS}
+                before = check(graph)
+                with self.assertRaisesRegex(InvalidEffect, "LIFE004"):
+                    analyze(graph, authority, {PIN: RAW}, refs)
+                self.assertEqual(check(graph), before)

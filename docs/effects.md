@@ -87,11 +87,16 @@ this policy remains the caller's responsibility. No default policy is installed.
 
 The descriptor mapping contains exactly the controller pins and their bytes.
 One version per FQCN applies across all phases. Consumer references map every
-declared hook path to the reference bytes from increment 1. Hook order follows
-the declaration, including implicit migration hooks. Each hook must satisfy
+declared hook path to the reference bytes from increment 1. Explicit hooks follow
+declaration order within each phase. Each hook must satisfy
 the direct task subset. This deliberately excludes ordinary mixed playbooks
 and real migration modules until reviewed adapters exist.
 
+* LIFE004 rejects implicit migrations and phase regressions. The decoder can
+  append a cut migration after post-cut observations. Until a migration adapter
+  establishes effective order within cut, analysis refuses these releases even
+  when the controller steps reproduce the same order. Static comparison never
+  establishes execution.
 * LIFE001 rejects release drift, missing or extra hook selections and inconsistent pins.
 * LIFE002 rejects any mismatch in the ordered task bindings.
 * LIFE003 requires one pre-cut observation, one cut write and one post-cut
