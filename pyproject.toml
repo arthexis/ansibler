@@ -19,7 +19,9 @@ ansibler = ["templates/v1/*.yml", "templates/v1/*.md", "templates/consumer-v1/*"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+explicit_package_bases = true
+mypy_path = "src"
+files = ["src", "tests", "collection/plugins"]
 
 [tool.ruff]
 target-version = "py312"

@@ -1,9 +1,9 @@
 ---
 namespace: ansibler
 name: lifecycle
-version: 0.1.0
+version: 0.2.0
 readme: README.md
 authors:
   - Ansibler contributors
-description: Read-only controller revision evidence gates
+description: Controller revision gates and internal disposable lifecycle orchestration
 repository: https://github.com/arthexis/ansibler
