@@ -1,0 +1,6 @@
+- example.lab.store:
+    operation: inspect
+    resource: ledger
+- example.lab.store:
+    operation: update
+    resource: ledger
