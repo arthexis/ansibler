@@ -1,6 +1,7 @@
 """Pinned Ansible Lint boundary. Only imported in the isolated scanner."""
 
 import json
+import re
 from importlib.metadata import version
 from pathlib import PurePosixPath
 from typing import Any, cast
@@ -17,6 +18,7 @@ from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import MarkedYAMLError
 from ruamel.yaml.events import AliasEvent
 
+from .declaration import Invalid, Release, decode
 from .model import Artifact, Context, Diagnostic, Edge, Kind, Modifier, Span, Task
 from .pins import PINS
 
@@ -63,6 +65,8 @@ def _load(text: str) -> Any:
 
 def _kind(path: str, data: Any) -> Kind:
     p = PurePosixPath(path)
+    if path in ("release.yml", "release.yaml"):
+        return "declaration"
     if "handlers" in p.parts:
         return "handlers"
     if "tasks" in p.parts:
@@ -101,15 +105,33 @@ MODIFIERS = frozenset(
 )
 
 
+def _policy_keys(value: Any) -> bool:
+    return isinstance(value, dict) and bool(
+        set(value)
+        & {
+            "services",
+            "stores",
+            "migrations",
+            "hooks",
+            "entrypoints",
+            "read_write_paths",
+            "ReadWritePaths",
+        }
+    )
+
+
 class _Reader:
     def __init__(self, path: str, diagnostics: list[Diagnostic]) -> None:
         self.path = path
         self.diagnostics = diagnostics
+        self.shadow = False
         self.tasks: list[Task] = []
         self.edges: list[Edge] = []
 
     def context(self, raw: Any, inherited: Context) -> Context:
         # Record a modifier once at its declaration, even for bare expressions.
+        if _policy_keys(raw.get("vars")):
+            self.shadow = True
         local = []
         for key in raw:
             if not isinstance(key, str):
@@ -117,10 +139,25 @@ class _Reader:
             if (
                 key in MODIFIERS
                 or key.startswith("with_")
-                or (key == "hosts" and _dynamic(str(raw[key])))
+                or (key == "hosts" and raw[key] not in ("all", "localhost"))
             ):
                 span = _position(self.path, raw, key)
                 local.append(Modifier(span, key))
+                if key == "check_mode" and str(raw[key]).lower() in ("false", "no", "0", "off"):
+                    local.append(Modifier(span, "check_disabled"))
+                if (
+                    (
+                        key in ("hosts", "delegate_to")
+                        and raw[key] not in ("all", "localhost")
+                        and not _dynamic(str(raw[key]))
+                    )
+                    or key in ("when", "until", "delegate_to", "hosts")
+                    and re.search(
+                        r"\b(inventory_hostname(_short)?|ansible_hostname|ansible_host|hostvars)\b",
+                        str(raw[key]),
+                    )
+                ):
+                    local.append(Modifier(span, "node_selector"))
                 self.diagnostics.append(
                     Diagnostic(
                         span, "TASK003", "execution modifier not evaluated", "unverified"
@@ -306,13 +343,24 @@ def parse(path: str, text: str, diagnostics: list[Diagnostic]) -> Artifact | Non
     reader = _Reader(path, diagnostics)
     start = Span(path, 1, 1, 2)
     if text.lstrip().startswith("$ANSIBLE_VAULT;"):
+        if path in ("release.yml", "release.yaml"):
+            diagnostics.append(Diagnostic(start, "DEC001", "encrypted declaration"))
         diagnostics.append(Diagnostic(start, "YAML003", "encrypted file skipped", "unverified"))
         return None
     try:
         data = _load(text)
         kind = _kind(path, data)
         reader.read(data, kind)
-        return Artifact(path, kind, tuple(reader.tasks), tuple(reader.edges))
+        declaration: Release | str | None = None
+        if kind == "declaration":
+            try:
+                declaration = decode(data)
+            except Invalid as exc:
+                declaration = str(exc)
+        shadow = reader.shadow or (kind == "variables" and _policy_keys(data))
+        return Artifact(
+            path, kind, tuple(reader.tasks), tuple(reader.edges), declaration, shadow
+        )
     except MarkedYAMLError as exc:
         mark = exc.problem_mark
         if mark:

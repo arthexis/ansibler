@@ -39,7 +39,7 @@ the tree are unsupported. Imports only link to discovered artifacts.
   and bare conditions. No control flow or privilege inference is performed.
 * Variables, inventory YAML and declarations are classified by path
   and parsed for structure only. No variable precedence, expression
-  evaluation, phase rules or runtime checks.
+  evaluation or runtime checks.
   Use ansible-lint and syntax-check separately in a trusted environment.
 * A private temporary working directory, fixed config, isolated Python
   and a minimal environment separate the parser from project config.
@@ -94,6 +94,8 @@ documentation and task normalization with ansible-core 2.21.7 and
 Ansible Lint 26.11.1. Full installed CLI acceptance still uses the locked
 baseline. Promote a new pair only after running the full suite and
 reviewing regenerated wheel hashes.
+
+See [release v1](release.md) for cross-option diagnostics and opt-in phase checks.
 
 ## Results
 

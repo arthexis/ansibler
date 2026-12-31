@@ -21,7 +21,7 @@ python -m build --no-isolation
 python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
 cp requirements-runtime.txt wheelhouse/
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.3.0-py3-none-any.whl)"
+wheel="$(realpath dist/ansibler-0.4.0-py3-none-any.whl)"
 ansible-playbook -i localhost, ansible/install.yml \
   -e "ansibler_wheelhouse=$PWD/wheelhouse" \
   -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
@@ -74,3 +74,5 @@ single writer. An interruption can leave a partial scaffold. Inspect
 drift and move any conflicting file aside manually before retrying.
 
 [Bootstrap boundary and contributor checks](docs/bootstrap.md)
+
+A single [release declaration](docs/release.md) enables static deployment checks.

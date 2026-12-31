@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .declaration import Release
+
 type Kind = Literal[
     "playbook", "tasks", "handlers", "variables", "inventory", "declaration", "metadata"
 ]
@@ -59,6 +61,8 @@ class Artifact:
     kind: Kind
     tasks: tuple[Task, ...]
     edges: tuple[Edge, ...]
+    declaration: Release | str | None = None
+    shadow_policy: bool = False
 
 
 @dataclass(frozen=True)

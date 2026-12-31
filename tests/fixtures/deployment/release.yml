@@ -1,0 +1,18 @@
+version: 1
+provider: sample
+revision: r2
+services:
+  api: {needs: [worker]}
+  worker: {needs: []}
+stores:
+  primary: {owner: api, writers: [api, worker]}
+migrations:
+  primary:
+    source: 1
+    target: 2
+    gates: [fence, quiesce, backup, verify, rollback_ready]
+entrypoints: [current/bin/sample, previous/bin/sample]
+hooks:
+  pre_cut: [hooks/inspect.yml]
+  cut: [hooks/switch.yml]
+  post_cut: [hooks/health.yml]
