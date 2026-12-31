@@ -1,0 +1,45 @@
+---
+- name: Require a local unprivileged controller play
+  ansible.builtin.assert:
+    that:
+      - ansible_connection == 'local'
+      - not (ansible_become | default(false) | bool)
+      - ansibler_cli is match('^/')
+    quiet: true
+
+- name: Verify signed revision evidence on the controller
+  ansible.builtin.command:
+    argv:
+      - "{{ ansibler_cli }}"
+      - evidence
+      - "{{ ansibler_gate }}"
+      - --attempt
+      - "{{ ansibler_attempt }}"
+      - --challenge
+      - "{{ ansibler_challenge }}"
+      - --manifest
+      - "{{ ansibler_manifest }}"
+      - --requested
+      - "{{ ansibler_requested }}"
+      - --authority-key
+      - "{{ ansibler_authority_key }}"
+      - --observer-key
+      - "{{ ansibler_observer_key }}"
+    stdin: "{{ ansibler_bundle }}"
+    stdin_add_newline: false
+  check_mode: false
+  changed_when: false
+  no_log: true
+  register: ansibler_verdict
+
+- name: Require a positive verdict for this attempt
+  ansible.builtin.assert:
+    that:
+      - verdict.version == 1
+      - verdict.gate == ansibler_gate
+      - verdict.attempt == ansibler_attempt
+      - verdict.accepted is sameas true
+    quiet: true
+  vars:
+    verdict: "{{ ansibler_verdict.stdout | from_json }}"
+  no_log: true
