@@ -76,3 +76,18 @@ before and after stopping the writer. The idle timer stays closed. Success
 ends with the services stopped and durable fences intact. The lab exercises
 controller SIGKILL followed by an orderly VM reboot, not storage power loss
 or continuous production operation.
+
+### Controller death during the write window
+
+The SQLite fixture service has an independent systemd RuntimeMaxSec of 15s,
+TimeoutStopSec of 2s and no automatic restart. The console checks these
+effective properties before authorizing a lease. Loss of the controller
+blocks new starts immediately. An existing process can run until its service
+deadline. This is a bound from service activation, subject to OS scheduling.
+
+A third isolated store kills the console with SIGKILL while the writer and
+timer are active after the WAL commit. The harness waits for systemd timeout,
+zero MainPID, process disappearance and an empty cgroup before any cleanup.
+It reads the committed row, stops the remaining scheduler, clears the failed
+service state and verifies denial of another decision and fresh starts.
+The timeout is evidence of an interrupted lease, never successful completion.

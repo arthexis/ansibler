@@ -532,7 +532,8 @@ def exercise(case: str, expected: str) -> None:
 
 
 OLD = b"fixture release A"
-PUBLICATIONS = ("dbpublish", "dbback")
+PUBLICATIONS = ("dbpublish", "dbback", "dbcrash")
+WRITER_LIMIT = 15
 SQL_CASES = (*PUBLICATIONS, "dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
 OWNER = 65534
 
@@ -543,7 +544,7 @@ def sqlite_units(state: Path, spec: Topology) -> dict[str, str]:
     service = spec.writers[0] + ".service"
     units = {
         service: guard
-        + f"[Service]\nUser={OWNER}\nGroup={OWNER}\nReadWritePaths={store}\nExecStart=/usr/bin/python3 -B {__file__} sql {state.name}\n"
+        + f"[Service]\nRuntimeMaxSec={WRITER_LIMIT}s\nTimeoutStopSec=2s\nRestart=no\nUser={OWNER}\nGroup={OWNER}\nReadWritePaths={store}\nExecStart=/usr/bin/python3 -B {__file__} sql {state.name}\n"
     }
     for timer, target in spec.timers:
         units[timer + ".timer"] = (
@@ -564,9 +565,7 @@ def writer(case: str) -> None:
         revision = sql.digest((store / "selected").read_bytes())
         live = sql.connect(db, "rw")
         number = live.execute("PRAGMA user_version").fetchone()[0]
-        expect(
-            (revision, number) == ((REV, 3) if case == "dbpublish" else (sql.digest(OLD), 1))
-        )
+        expect((revision, number) == ((REV, 3) if case != "dbback" else (sql.digest(OLD), 1)))
         expect(live.execute("SELECT * FROM events").fetchall() == [(42,)])
         expect(live.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",))
         live.execute("PRAGMA synchronous=FULL")
@@ -1007,6 +1006,9 @@ def console(operation: str, case: str, attempt: str, approval: str) -> None:
     request = Release(REV, REV, ticket["migration"], reader.pin)
     service, timer, idle = reader.spec.order()
     expect(cut.running == (service, timer))
+    expect(ctl("show", "-p", "RuntimeMaxUSec", "--value", service) == f"{WRITER_LIMIT}s")
+    expect(ctl("show", "-p", "TimeoutStopUSec", "--value", service) == "2s")
+    expect(ctl("show", "-p", "Restart", "--value", service) == "no")
     revision = reconcile(cut, reader, request, operation, attempt, approval)
     selected = entry(state / "packages/live/current/run.py")
     expect(sql.digest(selected) == revision)
@@ -1024,6 +1026,10 @@ def console(operation: str, case: str, attempt: str, approval: str) -> None:
             expect(reader.active(timer) and reader.inactive_empty(idle))
             wal = reader.store / "store.sqlite-wal"
             expect(wal.stat().st_size > 32)
+            if case == "dbcrash":
+                expect(reader.active(service))
+                expect(sql_child(state, "business", reader.pin) == 0)
+                os.kill(os.getpid(), signal.SIGKILL)
             before = sql.digest(wal.read_bytes())
             try:
                 reconcile(cut, reader, request, "rollback", attempt, "c" * 32)
@@ -1039,6 +1045,49 @@ def console(operation: str, case: str, attempt: str, approval: str) -> None:
     expect(sql_child(state, "business", reader.pin) == 0)
     put(fence / "decision" / "observed", revision.encode())
     record(state, operation + " verified after SIGKILL and reboot, WAL row preserved")
+
+
+def killed_window(executable: str) -> None:
+    require_guest()
+    state = ROOT / "dbcrash"
+    reader = Database(state)
+    service, timer, idle = reader.spec.order()
+    result = subprocess.run(
+        [executable, "-B", __file__, "recover", state.name, A, B], timeout=100
+    )
+    expect(result.returncode == -signal.SIGKILL)
+    expect(reader.active(service) and reader.active(timer))
+    expect(not Path("/run/dbcrash.permit").exists())
+    expect(not (state / "fence/decision/observed").exists())
+    pid, _ = (reader.store / "running").read_text().split()
+    expect(pid == ctl("show", "-p", "MainPID", "--value", service))
+    # No stop or cleanup from the harness until systemd has killed the writer.
+    deadline = time.monotonic() + WRITER_LIMIT + 8
+    while active(service) != "failed":
+        expect(time.monotonic() < deadline)
+        time.sleep(0.5)
+    expect(ctl("show", "-p", "Result", "--value", service) == "timeout")
+    expect(ctl("show", "-p", "MainPID", "--value", service) == "0")
+    expect(not (Path("/proc") / pid).exists())
+    group = group_events(service)
+    expect(not group.exists() or "populated 0" in group.read_text().splitlines())
+    expect(sql_child(state, "business", "") == 0)
+    expect(reader.inactive_empty(idle))
+    ctl("stop", timer)
+    ctl("reset-failed", service)
+    try:
+        console("rollback", state.name, A, B)
+    except Refused:
+        pass
+    else:
+        raise RuntimeError
+    ctl("start", service, timer)
+    expect(all(reader.inactive_empty(u) for u in reader.spec.order()))
+    expect(sql_child(state, "business", "") == 0)
+    record(
+        state,
+        "live controller SIGKILL, service timeout, empty cgroup, WAL row retained, replay denied",
+    )
 
 
 def main() -> None:
@@ -1089,6 +1138,7 @@ def main() -> None:
             subprocess.run(
                 [sys.executable, "-B", __file__, op, case, A, B], check=True, timeout=100
             )
+        killed_window(sys.executable)
         state = ROOT / "interrupted"
         expect((state / "fence" / ("issued-" + A)).is_dir())
         receipt = (state / "fence" / "receipt").read_text()
