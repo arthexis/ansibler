@@ -1,4 +1,8 @@
+import subprocess
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from unittest.mock import Mock
 
 from ansibler.local import Measurement, inspect_local
 
@@ -31,3 +35,33 @@ class LocalTests(unittest.TestCase):
                 )["state"],
                 "unknown",
             )
+
+    def assert_private_failure(self, failure: subprocess.SubprocessError) -> None:
+        reader = Mock(side_effect=failure)
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            result = inspect_local("apply", "a" * 64, "a" * 64, reader, backend_exit=0)
+        reader.assert_called_once_with()
+        self.assertEqual(
+            result,
+            dict(version=1, gate="apply", accepted=False, state="unknown", phase="readback"),
+        )
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
+
+    def test_reader_nonzero(self) -> None:
+        self.assert_private_failure(
+            subprocess.CalledProcessError(
+                1, ["private-command"], output=b"private-output", stderr=b"private-error"
+            )
+        )
+
+    def test_reader_timeout(self) -> None:
+        self.assert_private_failure(
+            subprocess.TimeoutExpired(
+                ["private-command"], 2, output=b"private-output", stderr=b"private-error"
+            )
+        )
+
+    def test_invalid_reader_contract(self) -> None:
+        with self.assertRaises(TypeError):
+            inspect_local("status", "a" * 64, "a" * 64, Mock(return_value=None))
