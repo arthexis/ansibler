@@ -127,3 +127,25 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(self.done.exists())
         with self.assertRaises(Refused):
             self.attempt("3")
+
+    def test_clock_steps(self) -> None:
+        for shift in (-120, 120):
+            with patch("time.time", return_value=21 + shift), self.assertRaises(Refused):
+                self.attempt("4")
+        self.assertEqual(self.reader.count, 0)
+        self.assertEqual(self.attempt("4"), "verified")
+
+    def test_orphan_attempt(self) -> None:
+        (self.path / "fence" / ("d" * 32)).mkdir()
+        with self.assertRaises(Refused):
+            self.attempt("2")
+        self.assertFalse(self.reader.active)
+
+    def test_multiple_windows(self) -> None:
+        from dataclasses import replace
+
+        multi = replace(POLICY, additional=(23, 26))
+        multi.validate()
+        for invalid in ((20,), (19,), (26, 23), (23, 23)):
+            with self.assertRaises(Refused):
+                replace(POLICY, additional=invalid).validate()

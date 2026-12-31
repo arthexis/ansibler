@@ -183,13 +183,24 @@ def matches_unit(unit: str, expected: str) -> bool:
 
 
 @contextmanager
-def lease(case: str) -> Iterator[None]:
+def lease(case: str, attempt: str) -> Iterator[None]:
     """A dangling link cannot authorize starts once the controller dies."""
     require_guest()
     expect(
         case
         in {"normal", "unhealthy", "stale", "missing", "deadline", "interrupted", "calendar"}
     )
+    fence = ROOT / case / "fence"
+    event = "authorized" if case == CAL.name else "restart"
+    expect(len(attempt) == 32 and all(c in "0123456789abcdef" for c in attempt))
+    expect((fence / "receipt").read_text().splitlines()[-1] == event + " " + attempt)
+    # A crash after consumption must never grant a second lease.
+    (fence / ("issued-" + attempt)).mkdir(mode=0o700)
+    fd = os.open(fence, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     permit = Path("/run") / (case + ".permit")
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         token = secrets.token_hex(16)
@@ -286,9 +297,11 @@ class CalendarGuest:
 
     def enable_previous(self, names: tuple[str, ...], attempt: str) -> None:
         require_guest()
-        with (CAL / "authorized").open("x") as stream:
-            stream.write(attempt)
-        with lease(CAL.name):
+        with lease(CAL.name, attempt):
+            with (CAL / "authorized").open("x") as stream:
+                stream.write(attempt)
+                stream.flush()
+                os.fsync(stream.fileno())
             for name in names:
                 ctl("start", name + ".timer")
             for _ in range(60):
@@ -421,11 +434,11 @@ class Guest:
         )
 
     @contextmanager
-    def restart(self, order: tuple[str, ...]) -> Iterator[int]:
+    def restart(self, order: tuple[str, ...], attempt: str) -> Iterator[int]:
         require_guest()
         expect(order == SPEC.order())
         case = self.state.name
-        with lease(case):
+        with lease(case, attempt):
             if case == "interrupted":
                 os.kill(os.getpid(), signal.SIGKILL)
             try:
@@ -502,6 +515,7 @@ def main() -> None:
                 time.sleep(0.1)
     if ROOT.exists():
         state = ROOT / "interrupted"
+        expect((state / "fence" / ("issued-" + A)).is_dir())
         receipt = (state / "fence" / "receipt").read_text()
         expect(
             receipt.splitlines()
@@ -509,6 +523,7 @@ def main() -> None:
                 binding(Plan(SPEC, REV, REV, REV, REV, str(ROOT.stat().st_ino)), A),
                 "cut",
                 "quiesced",
+                "restart " + A,
             ]
         )
         expect(BOOT.read_text().strip() != (ROOT / "boot").read_text())

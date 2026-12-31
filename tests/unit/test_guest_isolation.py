@@ -17,6 +17,7 @@ class GuestIsolationTests(unittest.TestCase):
                 for name in (
                     "subprocess.check_output",
                     "os.kill",
+                    "time.clock_settime",
                     "os.fork",
                     "os.open",
                     "pathlib.Path.open",
@@ -35,7 +36,7 @@ class GuestIsolationTests(unittest.TestCase):
                     lambda: guest.record(state, "unused"),
                     lambda: guest.exercise("normal", "verified"),
                     guest.calendar_case,
-                    lambda: guest.lease("calendar").__enter__(),
+                    lambda: guest.lease("calendar", guest.A).__enter__(),
                     guest.main,
                 ):
                     with self.assertRaises(PermissionError):
@@ -51,7 +52,10 @@ class GuestIsolationTests(unittest.TestCase):
             patch("os.kill") as kill,
             patch.object(Path, "touch") as touch,
         ):
-            with self.assertRaises(PermissionError), adapter.restart(guest.SPEC.order()):
+            with (
+                self.assertRaises(PermissionError),
+                adapter.restart(guest.SPEC.order(), guest.A),
+            ):
                 self.fail("guest restart entered")
             kill.assert_not_called()
             touch.assert_not_called()

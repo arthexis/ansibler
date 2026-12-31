@@ -24,6 +24,6 @@ the installed Ansibler 0.8.0 trusted reader. It is not a remote Ansible
 module or a deploy entry point. Only the disposable QEMU test supplies a
 systemd adapter. See docs/systemd-lab.md for the complete operating envelope.
 
-The internal scheduler adapter covers a single missed persistent calendar
-window in the disposable guest. It requires a retained snapshot and fresh
+The internal scheduler adapter covers three missed persistent calendar
+windows in the disposable guest. It requires a retained snapshot and fresh
 controller authorization. See docs/systemd-lab.md for acceptance and limits.

@@ -53,7 +53,7 @@ class Reader(Protocol):
     def stop(self, unit: str) -> None: ...
     def inactive_empty(self, unit: str) -> bool: ...
     def counter(self, writer: str) -> int: ...
-    def restart(self, order: tuple[str, ...]) -> AbstractContextManager[int]: ...
+    def restart(self, order: tuple[str, ...], attempt: str) -> AbstractContextManager[int]: ...
 
 
 @dataclass(frozen=True)
@@ -126,14 +126,20 @@ def rehearse(plan: Plan, reader: Reader, state: Path, attempt: str) -> str:
     _record(fence, admission)
     held = fence.lstat()
 
+    events = [admission]
+
+    def record(event: str) -> None:
+        _record(fence, event)
+        events.append(event)
+
     def check_fence() -> None:
         require(os.path.samestat(held, fence.lstat()))
         with (fence / "receipt").open(encoding="ascii") as stream:
-            require(stream.readline(256) == admission + "\n")
+            require(stream.read(1024) == "\n".join(events) + "\n")
 
     order = plan.spec.order()
     try:
-        _record(fence, "cut")
+        record("cut")
         for unit in reversed(order):
             check_fence()
             reader.stop(unit)
@@ -141,10 +147,12 @@ def rehearse(plan: Plan, reader: Reader, state: Path, attempt: str) -> str:
         before = _quiet(plan, reader)
         time.sleep(1.5)
         require(_quiet(plan, reader) == before)
-        _record(fence, "quiesced")
+        record("quiesced")
         check_fence()
-        with reader.restart(order) as code:
-            _record(fence, "post_cut")
+        record("restart " + attempt)
+        check_fence()
+        with reader.restart(order, attempt) as code:
+            record("post_cut")
             require(reader.policy_matches(plan.spec) and reader.identity() == plan.store)
             result = inspect_local(
                 "apply", plan.requested, plan.admitted, reader.read, backend_exit=code
