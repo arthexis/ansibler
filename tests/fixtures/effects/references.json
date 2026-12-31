@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "references": [
+    {"fqcn":"example.lab.store","version":"1.2.0","sha256":"edc5825b9423e42ab761331cf3eae1e3db707fdcdfd648483612352107cada5f","operation":"inspect"},
+    {"fqcn":"example.lab.store","version":"1.2.0","sha256":"edc5825b9423e42ab761331cf3eae1e3db707fdcdfd648483612352107cada5f","operation":"update"}
+  ]
+}
