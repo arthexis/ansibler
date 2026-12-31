@@ -1,6 +1,7 @@
 """Pinned Ansible Lint boundary. Only imported in the isolated scanner."""
 
 import json
+import re
 from importlib.metadata import version
 from pathlib import PurePosixPath
 from typing import Any, cast
@@ -17,6 +18,7 @@ from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import MarkedYAMLError
 from ruamel.yaml.events import AliasEvent
 
+from .declaration import Invalid, Release, decode
 from .model import Artifact, Context, Diagnostic, Edge, Kind, Modifier, Span, Task
 from .pins import PINS
 
@@ -63,6 +65,8 @@ def _load(text: str) -> Any:
 
 def _kind(path: str, data: Any) -> Kind:
     p = PurePosixPath(path)
+    if path in ("release.yml", "release.yaml"):
+        return "declaration"
     if "handlers" in p.parts:
         return "handlers"
     if "tasks" in p.parts:
@@ -101,26 +105,101 @@ MODIFIERS = frozenset(
 )
 
 
+def _reserved_vars(value: Any) -> bool:
+    """Only direct variable bindings, including Ansible's list of mappings."""
+    if isinstance(value, list):
+        return any(_reserved_vars(item) for item in value)
+    return isinstance(value, dict) and any(
+        isinstance(key, str) and key.startswith("ansible_") for key in value
+    )
+
+
+def _node_keys(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_node_keys(item) for item in value)
+    return isinstance(value, dict) and bool(
+        set(value)
+        & {
+            "ansible_host",
+            "ansible_hostname",
+            "inventory_hostname",
+            "inventory_hostname_short",
+            "hostvars",
+        }
+    )
+
+
+def _policy_keys(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_policy_keys(item) for item in value)
+    return isinstance(value, dict) and bool(
+        set(value)
+        & {
+            "services",
+            "stores",
+            "migrations",
+            "hooks",
+            "entrypoints",
+            "read_write_paths",
+            "ReadWritePaths",
+        }
+    )
+
+
 class _Reader:
     def __init__(self, path: str, diagnostics: list[Diagnostic]) -> None:
         self.path = path
         self.diagnostics = diagnostics
+        self.shadow = False
+        self.play_context: list[Modifier] = []
         self.tasks: list[Task] = []
         self.edges: list[Edge] = []
 
-    def context(self, raw: Any, inherited: Context) -> Context:
+    def context(self, raw: Any, inherited: Context, *, play: bool = False) -> Context:
         # Record a modifier once at its declaration, even for bare expressions.
+        if _policy_keys(raw.get("vars")):
+            self.shadow = True
         local = []
         for key in raw:
             if not isinstance(key, str):
                 raise ValueError
             if (
                 key in MODIFIERS
+                or key in ("vars_files", "vars_prompt", "fact_path")
+                or (
+                    key == "vars"
+                    and (
+                        _reserved_vars(raw[key])
+                        or _node_keys(raw[key])
+                        or _dynamic(str(raw[key]))
+                    )
+                )
+                or (
+                    play
+                    and key not in (*SECTIONS, "roles", *PLAY_IMPORTS)
+                    and _dynamic(str(raw[key]))
+                )
                 or key.startswith("with_")
-                or (key == "hosts" and _dynamic(str(raw[key])))
+                or (key == "hosts" and raw[key] not in ("all", "localhost"))
             ):
                 span = _position(self.path, raw, key)
                 local.append(Modifier(span, key))
+                if key == "check_mode" and str(raw[key]).lower() in ("false", "no", "0", "off"):
+                    local.append(Modifier(span, "check_disabled"))
+                if (
+                    (
+                        key in ("hosts", "delegate_to")
+                        and raw[key] not in ("all", "localhost")
+                        and not _dynamic(str(raw[key]))
+                    )
+                    or (key == "vars" and _node_keys(raw[key]))
+                    or key in ("when", "until", "delegate_to", "hosts")
+                    and re.search(
+                        r"\b(inventory_hostname(_short)?|ansible_hostname|ansible_host|hostvars)\b",
+                        str(raw[key]),
+                    )
+                ):
+                    local.append(Modifier(span, "node_selector"))
                 self.diagnostics.append(
                     Diagnostic(
                         span, "TASK003", "execution modifier not evaluated", "unverified"
@@ -269,7 +348,8 @@ class _Reader:
             for play in data:
                 if not isinstance(play, dict):
                     raise ValueError
-                context = self.context(play, ())
+                context = self.context(play, (), play=True)
+                self.play_context.extend(context)
                 imports = [k for k in PLAY_IMPORTS if k in play]
                 if imports:
                     invalid = [
@@ -306,13 +386,30 @@ def parse(path: str, text: str, diagnostics: list[Diagnostic]) -> Artifact | Non
     reader = _Reader(path, diagnostics)
     start = Span(path, 1, 1, 2)
     if text.lstrip().startswith("$ANSIBLE_VAULT;"):
+        if path in ("release.yml", "release.yaml"):
+            diagnostics.append(Diagnostic(start, "DEC001", "encrypted declaration"))
         diagnostics.append(Diagnostic(start, "YAML003", "encrypted file skipped", "unverified"))
         return None
     try:
         data = _load(text)
         kind = _kind(path, data)
         reader.read(data, kind)
-        return Artifact(path, kind, tuple(reader.tasks), tuple(reader.edges))
+        declaration: Release | str | None = None
+        if kind == "declaration":
+            try:
+                declaration = decode(data)
+            except Invalid as exc:
+                declaration = str(exc)
+        shadow = reader.shadow or (kind == "variables" and _policy_keys(data))
+        return Artifact(
+            path,
+            kind,
+            tuple(reader.tasks),
+            tuple(reader.edges),
+            declaration,
+            shadow,
+            tuple(reader.play_context),
+        )
     except MarkedYAMLError as exc:
         mark = exc.problem_mark
         if mark:

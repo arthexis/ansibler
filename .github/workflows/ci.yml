@@ -36,7 +36,9 @@ jobs:
           python -m pip install --no-index dist/*.whl
           python -m unittest discover -s tests/unit -v
       - name: Scan the committed scaffold with the installed CLI
-        run: ansibler check ansible/ --json
+        run: |
+          ansibler check ansible/ --json
+          ansibler check tests/fixtures/deployment --json
       - name: Verify playbook and fixed point
         run: |
           ansible-playbook -i localhost, --syntax-check ansible/install.yml

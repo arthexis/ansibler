@@ -61,6 +61,7 @@ def _guard(event: str, args: tuple[object, ...]) -> None:
 def _run() -> int:
     from .catalog import catalog
     from .contracts import validate
+    from .policy import check as policy_check
 
     # Fixed, trusted batch before reading the target. Never relax the parser guard.
     contracts = catalog()
@@ -69,7 +70,7 @@ def _run() -> int:
     with open(os.devnull, "w") as sink, redirect_stdout(sink):
         from .graph import scan
 
-        graph = validate(scan(Path(sys.argv[1])), contracts)
+        graph = policy_check(validate(scan(Path(sys.argv[1])), contracts))
     errors = sum(d.level == "error" for d in graph.diagnostics)
     counts = {
         "files": len(graph.artifacts),

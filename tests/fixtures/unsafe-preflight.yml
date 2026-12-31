@@ -1,0 +1,6 @@
+- ansible.builtin.apt:
+    update_cache: false
+  check_mode: false
+- block:
+    - ansible.builtin.stat: {path: /tmp}
+  check_mode: false

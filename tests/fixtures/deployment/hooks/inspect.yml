@@ -1,0 +1,1 @@
+- ansible.builtin.stat: {path: /srv/sample/current}

@@ -1,0 +1,148 @@
+"""Closed v1 release declaration. No interpolation or external references."""
+
+import re
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from typing import Any, Literal
+
+type Phase = Literal["pre_cut", "cut", "post_cut"]
+PHASES: tuple[Phase, ...] = ("pre_cut", "cut", "post_cut")
+
+
+@dataclass(frozen=True)
+class Service:
+    name: str
+    needs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Store:
+    name: str
+    owner: str
+    writers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Migration:
+    store: str
+    source: int
+    target: int
+    hook: str
+
+
+@dataclass(frozen=True)
+class Hook:
+    phase: Phase
+    path: str
+
+
+@dataclass(frozen=True)
+class Release:
+    provider: str
+    revision: str
+    services: tuple[Service, ...]
+    stores: tuple[Store, ...]
+    migrations: tuple[Migration, ...]
+    hooks: tuple[Hook, ...]
+    entrypoints: tuple[str, ...]
+
+
+class Invalid(ValueError):
+    pass
+
+
+def require(condition: bool, rule: str = "DEC001") -> None:
+    if not condition:
+        raise Invalid(rule)
+
+
+def record(value: Any, fields: str) -> None:
+    require(isinstance(value, dict) and set(value) == set(fields.split()))
+
+
+def identifier(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", value):
+        raise Invalid("DEC001")
+    return value
+
+
+def strings(value: Any) -> tuple[str, ...]:
+    require(isinstance(value, list) and all(isinstance(x, str) for x in value))
+    require(len(value) == len(set(value)), "DEC002")
+    return tuple(value)
+
+
+def resources(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or len(value) > 256:
+        raise Invalid("DEC001")
+    return {identifier(k): v for k, v in value.items()}
+
+
+def decode(data: Any) -> Release:
+    record(data, "version provider revision services stores migrations hooks entrypoints")
+    require(type(data["version"]) is int and data["version"] == 1)
+    provider = identifier(data["provider"])
+    revision = data["revision"]
+    require(
+        isinstance(revision, str)
+        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", revision))
+    )
+    services = []
+    raw = resources(data["services"])
+    for name, item in raw.items():
+        record(item, "needs")
+        needs = strings(item["needs"])
+        require(set(needs) <= raw.keys(), "DEP001")
+        services.append(Service(name, needs))
+    try:
+        tuple(TopologicalSorter({s.name: s.needs for s in services}).static_order())
+    except CycleError:
+        raise Invalid("DEP002") from None
+    stores = []
+    databases = resources(data["stores"])
+    for name, item in databases.items():
+        record(item, "owner writers")
+        owner = identifier(item["owner"])
+        writers = strings(item["writers"])
+        require(owner in raw and bool(writers) and set(writers) <= raw.keys(), "DB001")
+        stores.append(Store(name, owner, writers))
+    migrations = []
+    for name, item in resources(data["migrations"]).items():
+        record(item, "source target gates")
+        start, end = item["source"], item["target"]
+        require(
+            name in databases and type(start) is int and type(end) is int and 0 <= start < end,
+            "DB002",
+        )
+        require(
+            item["gates"] == ["fence", "quiesce", "backup", "verify", "rollback_ready"], "DB003"
+        )
+        migrations.append(Migration(name, start, end, f"migrations/{revision}/{name}/main.yml"))
+    hooks = []
+    record(data["hooks"], " ".join(PHASES))
+    for phase in PHASES:
+        for path in strings(data["hooks"][phase]):
+            require(
+                bool(re.fullmatch(r"hooks/(?:[a-z0-9_-]+/)*[a-z0-9_-]+[.]ya?ml", path)),
+                "SCOPE001",
+            )
+            hooks.append(Hook(phase, path))
+    require(len({h.path for h in hooks}) == len(hooks), "DEC002")
+    hooks.extend(Hook("cut", m.hook) for m in migrations)
+    require(bool(hooks))
+    entries = strings(data["entrypoints"])
+    for entry in entries:
+        require(
+            bool(re.fullmatch(r"(current|previous)/bin/[a-z][a-z_-]*", entry))
+            and revision not in entry.split("/")[-1],
+            "PATH002",
+        )
+    return Release(
+        provider,
+        revision,
+        tuple(services),
+        tuple(stores),
+        tuple(migrations),
+        tuple(hooks),
+        entries,
+    )
