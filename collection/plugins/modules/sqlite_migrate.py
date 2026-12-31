@@ -57,10 +57,7 @@ EXAMPLES = """
     store: /private/lab
     manifest_sha256: "{{ admitted_manifest_digest }}"
     attempt: "{{ admitted_attempt }}"
-    recovery_sha256:
-    type: str
-    description: Trusted recovery admission digest for clone or restore only.
-  operation: plan
+    operation: plan
 """
 RETURN = """
 state:
@@ -520,6 +517,22 @@ LIMIT = 64 * 1024 * 1024
 DB = "store.sqlite"
 
 
+def file_metadata(path: Path) -> dict[str, object]:
+    # The read itself may advance atime, including on relatime mounts.
+    info = protected(path)
+    return dict(
+        device=info.st_dev,
+        inode=info.st_ino,
+        uid=info.st_uid,
+        gid=info.st_gid,
+        mode=info.st_mode,
+        nlink=info.st_nlink,
+        size=info.st_size,
+        mtime=info.st_mtime_ns,
+        ctime=info.st_ctime_ns,
+    )
+
+
 def inventory(root: Path) -> dict[str, dict[str, object]]:
     names = {n for n in os.listdir(root) if n == DB or n.startswith(DB + "-")}
     require(
@@ -529,18 +542,10 @@ def inventory(root: Path) -> dict[str, dict[str, object]]:
     result = {}
     for name in sorted(names):
         path = root / name
-        info = protected(path)
+        info = file_metadata(path)
         data = file_bytes(path, LIMIT)
-        require(info == protected(path))
-        result[name] = dict(
-            sha256=digest(data),
-            size=len(data),
-            device=info.st_dev,
-            inode=info.st_ino,
-            mode=info.st_mode,
-            mtime=info.st_mtime_ns,
-            ctime=info.st_ctime_ns,
-        )
+        require(info == file_metadata(path) and len(data) == info["size"])
+        result[name] = {**info, "sha256": digest(data)}
     return result
 
 

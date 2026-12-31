@@ -587,6 +587,34 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
         self.assertTrue((self.guard / "recovery/custody.json").is_file())
         self.assertFalse((self.guard / "recovery/result.json").exists())
 
+    def test_first_restore_after_old_atime(self) -> None:
+        self.upgrade()
+        self.migrate()
+        original = self.db.read_bytes()
+        approval = self.ticket(sha(original), True)
+        os.utime(self.db, ns=(1_000_000_000, self.db.stat().st_mtime_ns))
+        before = self.db.stat()
+        self.assertEqual(self.recover(approval, True), "restored_fenced")
+        work = self.guard / "recovery"
+        self.assertEqual((work / "raw/store.sqlite").read_bytes(), original)
+        info = json.loads((work / "custody.json").read_bytes())["files"]["store.sqlite"]
+        self.assertNotIn("atime", info)
+        self.assertEqual(
+            info,
+            dict(
+                device=before.st_dev,
+                inode=before.st_ino,
+                uid=before.st_uid,
+                gid=before.st_gid,
+                mode=before.st_mode,
+                nlink=before.st_nlink,
+                size=len(original),
+                mtime=before.st_mtime_ns,
+                ctime=before.st_ctime_ns,
+                sha256=sha(original),
+            ),
+        )
+
     def test_restore_ack_failure(self) -> None:
         self.upgrade()
         self.migrate()
@@ -638,7 +666,25 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
             "-p",
             str(self.root),
         )
-        run("ansible-doc", "-j", MODULE)
+        import textwrap
+
+        published = subprocess.run(
+            ["ansible-doc", "-j", MODULE],
+            env=env,
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=45,
+        )
+        example = json.loads(published.stdout)[MODULE]["examples"]
+        self.assertTrue(example.strip())
+        wrapper = self.root / "examples.yml"
+        wrapper.write_text(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+            + textwrap.indent(example, "    ")
+        )
+        run("ansible-playbook", "-i", "localhost,", "--syntax-check", str(wrapper))
         play = self.root / "ansible/prepare.yml"
         play.parent.mkdir()
         play.write_text(f"""---

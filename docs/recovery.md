@@ -61,8 +61,8 @@ Neither operation removes the cut or executes forward or inverse SQL.
 With an exclusive directory lock, inventory the database, rollback journal
 or WAL and optional SHM. Reject mixed or unexpected suffixes. Preserve
 the raw set in cut/recovery/raw and sync custody.json before opening
-a disposable stage. Record device, inode, mode, size, mtime, ctime and
-digest. Recheck the set for drift. Only SQLite on stage may replay a hot
+a disposable stage. Record device, inode, owner, group, mode, link count, size, nanosecond
+mtime and ctime, and digest. Exclude atime because reading may advance it. Recheck the set for drift. Only SQLite on stage may replay a hot
 journal or checkpoint WAL. Rebuild the volatile SHM index there.
 Require exact expected image bytes, integrity, foreign keys, source or
 target version and, for target, matching migration history and definitions.
