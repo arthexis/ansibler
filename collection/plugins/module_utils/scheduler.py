@@ -1,9 +1,11 @@
 """Internal one-window rehearsal. Callers own protected state and local policy."""
 
+import fcntl
 import hashlib
 import json
 import os
 import re
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
@@ -76,6 +78,16 @@ def _sample(policy: Calendar, reader: Scheduler) -> tuple[tuple[str, ...], tuple
     return tuple(active), tuple(counts)
 
 
+def _daemon(policy: Calendar, reader: Scheduler) -> str:
+    # Pure observation: no backend operation or synthetic exit status.
+    result = inspect_local("plan", policy.revision, policy.revision, reader.daemon)
+    if result["state"] == "unknown":
+        return "unknown"
+    if result.get("installed") != policy.revision or result.get("active") != policy.revision:
+        return "revision_mismatch"
+    return "verified" if result["accepted"] is True else "unhealthy"
+
+
 def _root(path: Path) -> None:
     require(path.resolve(strict=True) == path and path.is_dir())
     info = path.stat()
@@ -85,11 +97,9 @@ def _root(path: Path) -> None:
 def pause(policy: Calendar, reader: Scheduler, state: Path, attempt: str) -> Snapshot:
     policy.validate()
     _root(state)
+    require(time.time() < policy.window)
     require(re.fullmatch("[a-f0-9]{32}", attempt) is not None)
-    require(
-        inspect_local("plan", policy.revision, policy.revision, reader.daemon)["accepted"]
-        is True
-    )
+    require(_daemon(policy, reader) == "verified")
     running, counts = _sample(policy, reader)
     snap = Snapshot(policy, attempt, running, counts, reader.identity())
     require(0 < len(snap.store) <= 256)
@@ -101,6 +111,7 @@ def pause(policy: Calendar, reader: Scheduler, state: Path, attempt: str) -> Sna
     for name in running:
         reader.stop(name)
     require(_sample(policy, reader) == ((), counts))
+    require(time.time() < policy.window)
     _record(fence, "paused")
     (fence / "ready").mkdir()
     return snap
@@ -112,24 +123,38 @@ def resume(snap: Snapshot, approval: Authorization, reader: Scheduler, state: Pa
     _root(state)
     fence = state / "fence"
     _root(fence)
-    require((fence / "ready").is_dir())
+    fd = os.open(fence, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _resume(snap, approval, reader, fence)
+    finally:
+        os.close(fd)
+
+
+def _resume(snap: Snapshot, approval: Authorization, reader: Scheduler, fence: Path) -> str:
+    require(time.time() > snap.policy.window)
+    _root(fence / "ready")
     require(approval.snapshot == snap.digest() and approval.revision == snap.policy.revision)
     require(
         re.fullmatch("[a-f0-9]{32}", approval.attempt) is not None
         and approval.attempt != snap.attempt
     )
     require(not (fence / "restoring").exists())
-    receipt = (fence / "receipt").read_text().splitlines()
+    with (fence / "receipt").open(encoding="ascii") as stream:
+        raw = stream.read(1025)
+    require(len(raw) <= 1024 and raw.endswith("\n"))
+    receipt = raw.splitlines()
     require(receipt[:2] == [f"cut {snap.attempt} {snap.digest()}", "paused"])
-    require(len(receipt) < 10)
+    require(len(receipt) < 10 and len(receipt) % 2 == 0)
+    for index in range(2, len(receipt), 2):
+        require(re.fullmatch("verify [a-f0-9]{32}", receipt[index]) is not None)
+        require(receipt[index + 1] in ("revision_mismatch", "unknown", "unhealthy"))
     (fence / approval.attempt).mkdir()
     _record(fence, "verify " + approval.attempt)
-    verdict = inspect_local(
-        "apply", snap.policy.revision, approval.revision, reader.daemon, backend_exit=0
-    )
-    if verdict["accepted"] is not True:
-        _record(fence, str(verdict["state"]))
-        return str(verdict["state"])
+    outcome = _daemon(snap.policy, reader)
+    if outcome != "verified":
+        _record(fence, outcome)
+        return outcome
     require(
         reader.identity() == snap.store and _sample(snap.policy, reader) == ((), snap.counts)
     )
@@ -143,13 +168,10 @@ def resume(snap: Snapshot, approval: Authorization, reader: Scheduler, state: Pa
         require(after == before + int(name in running))
         if name in running:
             require(reader.succeeded(name, approval.attempt))
+    require(_daemon(snap.policy, reader) == "verified")
     require(
-        inspect_local(
-            "status", snap.policy.revision, approval.revision, reader.daemon, backend_exit=0
-        )["accepted"]
-        is True
+        reader.identity() == snap.store and _sample(snap.policy, reader) == (running, counts)
     )
-    require(_sample(snap.policy, reader) == (running, counts))
     _record(fence, "observed")
     (fence / "complete").mkdir()
     return "verified"

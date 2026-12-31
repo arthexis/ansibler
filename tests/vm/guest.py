@@ -74,10 +74,14 @@ def active(unit: str) -> str:
     return ctl("show", "-p", "ActiveState", "--value", unit)
 
 
+def condition(state: Path) -> str:
+    return f"[Unit]\nConditionPathExists=|!{state}/fence\nConditionPathExists=|/run/{state.name}.permit\n"
+
+
 def fragments(state: Path, spec: Topology) -> dict[str, str]:
     result = {}
     for unit in spec.order():
-        policy = f"[Unit]\nConditionPathExists=|!{state}/fence\nConditionPathExists=|/run/{state.name}.permit\n"
+        policy = condition(state)
         name = unit.split(".")[0]
         target = dict(spec.timers)[name] if unit.endswith(".timer") else name
         for dep in dict(spec.services)[target]:
@@ -209,7 +213,7 @@ def lease(case: str) -> Iterator[None]:
 
 
 CAL = ROOT / "calendar"
-CalendarNames = ("fixture-calendar", "fixture-disabled")
+CALENDAR_NAMES = ("fixture-calendar", "fixture-disabled")
 
 
 def schedule_files(policy: Calendar) -> dict[str, str]:
@@ -218,7 +222,7 @@ def schedule_files(policy: Calendar) -> dict[str, str]:
         time.strftime("OnCalendar=%Y-%m-%d %H:%M:%S UTC\n", time.gmtime(policy.window + offset))
         for offset in (0, 3600)
     )
-    guard = f"[Unit]\nConditionPathExists=|!{CAL}/fence\nConditionPathExists=|/run/{CAL.name}.permit\n"
+    guard = condition(CAL)
     result = {}
     for name in policy.names:
         result[name + ".timer"] = (
@@ -241,8 +245,10 @@ class CalendarGuest:
 
     def matches(self, policy: Calendar) -> bool:
         require_guest()
-        return self.policy == policy and all(
-            matches_unit(unit, body) for unit, body in schedule_files(policy).items()
+        return (
+            self.policy == policy
+            and matches_unit(WRITERS[0], fragments(CAL, SPEC)[WRITERS[0]])
+            and all(matches_unit(unit, body) for unit, body in schedule_files(policy).items())
         )
 
     def identity(self) -> str:
@@ -313,7 +319,7 @@ def calendar_case() -> None:
     PAYLOAD.write_bytes(CURRENT)
     install(CAL)
     ctl("start", WRITERS[0])
-    policy = Calendar(CalendarNames, int(time.time()) + 35, REV, True)
+    policy = Calendar(CALENDAR_NAMES, int(time.time()) + 35, REV, True)
     for name in policy.names:
         (CAL / name).touch()
     for unit, body in schedule_files(policy).items():
@@ -329,6 +335,7 @@ def calendar_case() -> None:
     expect(time.time() < policy.window)
     time.sleep(max(0, policy.window + 2 - time.time()))
     expect(time.time() > policy.window)
+    ctl("start", policy.names[0] + ".service")
     expect(all(reader.writes(n) == 0 for n in policy.names))
     record(CAL, "window zero")
     PAYLOAD.write_bytes(b"stale")
@@ -435,7 +442,7 @@ def main() -> None:
         unit = sys.argv[1]
         if unit == "once":
             name = sys.argv[2]
-            expect(name in CalendarNames)
+            expect(name in CALENDAR_NAMES)
             with (CAL / name).open("a") as output:
                 output.write(
                     (CAL / "authorized").read_text() + "\n"
@@ -484,7 +491,7 @@ def main() -> None:
         )
         expect(not Path("/run/interrupted.permit").is_symlink())
         expect(
-            [(CAL / name).read_text().splitlines() for name in CalendarNames]
+            [(CAL / name).read_text().splitlines() for name in CALENDAR_NAMES]
             == [["c" * 32], []]
         )
         record(state, "PASS")
