@@ -1,6 +1,6 @@
 # Consumer template v1
 
-Use an existing, trusted Linux project directory and the installed 0.5.0
+Use an existing, trusted Linux project directory and the installed 0.6.0
 CLI. The template identifier and release schema version evolve separately.
 
 ```sh
@@ -86,12 +86,7 @@ then replaces itself with the installed executable in a minimal environment.
 Its interface is `ansibler deploy --declaration <absolute-path> -- <original arguments>`.
 Argument boundaries and the final exit code are preserved.
 
-**0.5.0 has no deployment runtime.** Supported interface names still exit
-2 with an explicit unsupported message. A local test double checks argument
-forwarding and exit 37 without running any playbook. Future work covers
-plan, apply and status in A2, then recover and rollback in A4. Separate
-remove follows recovery. Restore is internal to backup handling and repair
-is deferred. An existing deploy.sh requires manual compatibility review.
+**0.6.0 supports [disposable lab rehearsals](lab.md) only.** A local double checks forwarding and exit 37. Without an explicit lab the launcher refuses deployment. Review existing launchers manually.
 
 ## Compatibility and measurement
 

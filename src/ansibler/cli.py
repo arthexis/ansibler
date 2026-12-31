@@ -15,8 +15,9 @@ from .scaffold import CONSUMER, TEMPLATE, scaffold
 
 def main() -> int:
     if sys.argv[1:2] == ["deploy"]:
-        print("Deployment operations unsupported in this static release", file=sys.stderr)
-        return 2
+        from .deploy import deploy
+
+        return deploy(sys.argv[2:])
     parser = argparse.ArgumentParser(prog="ansibler", allow_abbrev=False)
     parser.add_argument(
         "--version", action="version", version=f"ansibler {version('ansibler')}"
