@@ -3,7 +3,7 @@
 Collection 0.5.0 introduces `ansibler.lifecycle.sqlite_migrate`. A3a ends
 with a verified backup of the **source** version. Collection 0.6.0 adds
 one fenced additive upgrade for existing disposable databases. The module
-never opens admission or restores data. The sqlite-v1 example below is
+never opens admission. See [recovery](recovery.md) for 0.7.0. The sqlite-v1 example below is
 still limited to plan and backup.
 
 ## Admission
@@ -183,12 +183,7 @@ cut after the SQLite commit and after the module exits.
 
 ## Further increments
 
-A3b2 needs coherent raw custody for WAL and hot journals, recovery in a
-disposable copy, and reconciliation of ledger, source, backup and receipts.
-Today any sidecar or WAL header blocks admission. Never discard journals.
-A3b3 must bind effective systemd service and timer quiescence to this cut
-and independently authorize restart in the guest. No production service
-adapter exists. Later work includes multiple admitted releases, new installs
-and restore only with compatible code and proof of no subsequent writes or
-effects before activation. Otherwise reconcile forward. Publication and
-activation remain separate.
+A3b2 adds [controlled recovery](recovery.md) in collection 0.7.0.
+Ordinary migration still refuses all sidecars. A3b3 must establish
+effective systemd fencing and independent restart authorization.
+New installs, multiple upgrades and activation remain separate.

@@ -38,9 +38,12 @@ options:
     type: str
     required: true
     description: Admitted 32 digit lowercase hexadecimal attempt.
+  recovery_sha256:
+    type: str
+    description: Trusted recovery admission digest for clone or restore only.
   operation:
     type: str
-    choices: [plan, backup, migrate]
+    choices: [plan, backup, migrate, recover_clone, restore_backup]
     default: plan
     description: Check mode always plans.
 attributes:
@@ -54,11 +57,14 @@ EXAMPLES = """
     store: /private/lab
     manifest_sha256: "{{ admitted_manifest_digest }}"
     attempt: "{{ admitted_attempt }}"
-    operation: plan
+    recovery_sha256:
+    type: str
+    description: Trusted recovery admission digest for clone or restore only.
+  operation: plan
 """
 RETURN = """
 state:
-  description: planned, backup_verified, migrated_fenced, blocked or incomplete.
+  description: Plan, backup, migration, clone or restoration outcome. Failure is blocked or incomplete.
   type: str
   returned: always
 """
@@ -293,19 +299,36 @@ class Preparation:
     changed: bool = False
 
     def run(
-        self, store: str, manifest_sha256: str, attempt: str, operation: str, check: bool
+        self,
+        store: str,
+        manifest_sha256: str,
+        attempt: str,
+        operation: str,
+        check: bool,
+        recovery_sha256: str | None = None,
     ) -> dict[str, object]:
         root = Path(store)
         require(
             os.geteuid() != 0
             and str(root.resolve(strict=True)) == store
-            and operation in ("plan", "backup", "migrate")
+            and operation in ("plan", "backup", "migrate", "recover_clone", "restore_backup")
         )
         protected(root, True)
         fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             require(os.path.samestat(os.fstat(fd), protected(root, True)))
+            if operation in ("recover_clone", "restore_backup"):
+                return reconcile(
+                    self,
+                    root,
+                    manifest_sha256,
+                    attempt,
+                    operation,
+                    check,
+                    recovery_sha256 or "",
+                )
+            require(recovery_sha256 is None)
             return self.prepare(
                 root,
                 manifest_sha256,
@@ -493,20 +516,280 @@ def apply_chain(
     conn.execute("COMMIT")
 
 
+LIMIT = 64 * 1024 * 1024
+DB = "store.sqlite"
+
+
+def inventory(root: Path) -> dict[str, dict[str, object]]:
+    names = {n for n in os.listdir(root) if n == DB or n.startswith(DB + "-")}
+    require(
+        names
+        in ({DB}, {DB, DB + "-journal"}, {DB, DB + "-wal"}, {DB, DB + "-wal", DB + "-shm"})
+    )
+    result = {}
+    for name in sorted(names):
+        path = root / name
+        info = protected(path)
+        data = file_bytes(path, LIMIT)
+        require(info == protected(path))
+        result[name] = dict(
+            sha256=digest(data),
+            size=len(data),
+            device=info.st_dev,
+            inode=info.st_ino,
+            mode=info.st_mode,
+            mtime=info.st_mtime_ns,
+            ctime=info.st_ctime_ns,
+        )
+    return result
+
+
+def duplicate(source: Path, dest: Path, checksum: object) -> None:
+    data = file_bytes(source, LIMIT)
+    require(digest(data) == checksum)
+    dest.touch(mode=0o600, exist_ok=False)
+    with dest.open("r+b") as out:
+        require(out.write(data) == len(data))
+        out.flush()
+        os.fsync(out.fileno())
+    require(digest(file_bytes(dest, LIMIT)) == checksum)
+    sync(dest.parent)
+
+
+def record_at(path: Path) -> dict[str, object]:
+    data = json.loads(file_bytes(path, 65536), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError
+    return data
+
+
+def verified_restore(
+    root: Path, chain: Chain, pin: str, attempt: str, expected: str
+) -> tuple[Path, str]:
+    fence = root / "cut"
+    for name in ("acknowledged", "migration_ack"):
+        protected(fence / name, True)
+    admission = record_at(fence / "admission.json")
+    info = protected(root / DB)
+    pair = admission["identity"]
+    require(
+        isinstance(pair, list) and len(pair) == 5 and pair[:2] == [info.st_dev, info.st_ino]
+    )
+    require(
+        admission
+        == dict(
+            attempt=attempt,
+            identity=admission["identity"],
+            manifest_sha256=pin,
+            revision=chain.revision,
+            source=chain.source,
+            target=chain.target,
+        )
+    )
+    backup = root / "backups" / attempt / "backup.sqlite"
+    protected(backup.parent.parent, True)
+    protected(backup.parent, True)
+    identity(backup)
+    header_check(backup)
+    checksum = digest(file_bytes(backup, LIMIT))
+    evidence = {**admission, "source_sha256": chain.baseline, "backup_sha256": checksum}
+    require(record_at(fence / "receipt.json") == {**evidence, "state": "backup_verified"})
+    for name in ("intent.json", "commit_pending.json"):
+        require(record_at(fence / name) == evidence)
+    require(
+        record_at(fence / "migration.json")
+        == {**evidence, "state": "migrated_fenced", "final_sha256": expected}
+    )
+    return backup, checksum
+
+
+def inspect_image(
+    path: Path,
+    version_number: int,
+    expected: str,
+    chain: Chain,
+    attempt: str,
+    pin: str,
+    mutable: bool = False,
+) -> None:
+    with closing(connect(path, "rw" if mutable else "ro&immutable=1")) as conn:
+        verify(conn, version_number, time.monotonic() + 30)
+        if version_number == chain.target:
+            readback(conn, chain, attempt, pin)
+        require(digest(conn.serialize()) == expected)
+        conn.execute("ROLLBACK")
+        if mutable:
+            require(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0)
+    identity(path)
+    sync(path)
+    sync(path.parent)
+
+
+def reconcile(
+    job: Preparation,
+    root: Path,
+    pin: str,
+    attempt: str,
+    operation: str,
+    check: bool,
+    approval: str,
+) -> dict[str, object]:
+    chain = contract(root, pin, attempt)
+    require(bool(chain.steps))
+    hex_id(approval, 64)
+    ticket = file_bytes(root / "recovery.json", 65536)
+    require(digest(ticket) == approval)
+    auth = json.loads(ticket, object_pairs_hook=unique)
+    require(isinstance(auth, dict))
+    current = inventory(root)
+    expected = auth["expected_sha256"]
+    hex_id(expected, 64)
+    number = version(auth["version"])
+    require(number in (chain.source, chain.target))
+    require(type(auth["device"]) is int and type(auth["inode"]) is int)
+    require(
+        auth
+        == dict(
+            operation=operation,
+            manifest_sha256=pin,
+            attempt=attempt,
+            revision=chain.revision,
+            device=current[DB]["device"],
+            inode=current[DB]["inode"],
+            expected_sha256=expected,
+            version=number,
+            phase="pre_activation",
+            writes="none",
+            effects="none",
+            confirmed_receipt=auth["confirmed_receipt"]
+            if operation == "restore_backup"
+            else None,
+        )
+    )
+    fence = root / "cut"
+    restore = operation == "restore_backup"
+    exists = os.path.lexists(fence)
+    if exists:
+        protected(fence, True)
+        require(not os.path.lexists(fence / "recovery"))
+        admission = record_at(fence / "admission.json")
+        require(
+            admission["attempt"] == attempt
+            and admission["manifest_sha256"] == pin
+            and admission["revision"] == chain.revision
+        )
+        pair = admission["identity"]
+        require(
+            isinstance(pair, list) and pair[:2] == [current[DB]["device"], current[DB]["inode"]]
+        )
+    if restore:
+        require(
+            exists
+            and number == chain.target
+            and set(current) == {DB}
+            and current[DB]["sha256"] == expected
+        )
+        require(
+            set(os.listdir(fence))
+            == {
+                "admission.json",
+                "intent.json",
+                "receipt.json",
+                "acknowledged",
+                "commit_pending.json",
+                "migration.json",
+                "migration_ack",
+            }
+        )
+        backup, checksum = verified_restore(root, chain, pin, attempt, expected)
+    if restore:
+        require(
+            digest(file_bytes(fence / "migration.json", 65536)) == auth["confirmed_receipt"]
+        )
+    if check:
+        return dict(changed=False, state="recovery_planned")
+    if not exists:
+        fence.mkdir(mode=0o700)
+        job.changed = True
+        sync(root)
+    work = fence / "recovery"
+    work.mkdir(mode=0o700)
+    job.changed = True
+    sync(fence)
+    raw, stage = work / "raw", work / "stage"
+    raw.mkdir(mode=0o700)
+    stage.mkdir(mode=0o700)
+    sync(work)
+    for name, meta in current.items():
+        duplicate(root / name, raw / name, meta["sha256"])
+    require(inventory(root) == current)
+    evidence = {**auth, "approval": approval, "files": current}
+    write(work / "custody.json", evidence)
+    # Only the disposable copy may undergo automatic SQLite recovery.
+    for name, meta in current.items():
+        if name != DB + "-shm":
+            duplicate(raw / name, stage / name, meta["sha256"])
+    candidate = stage / DB
+    if DB + "-journal" in current:
+        journal = file_bytes(stage / (DB + "-journal"), LIMIT)
+        # Single database only. Never let SQLite chase a super-journal path.
+        require(not journal.endswith(bytes.fromhex("d9d505f920a163d7")))
+
+    inspect_image(candidate, number, expected, chain, attempt, pin, True)
+    inspect_image(candidate, number, expected, chain, attempt, pin)
+    require(inventory(root) == current and contract(root, pin, attempt) == chain)
+    require(digest(file_bytes(candidate, LIMIT)) == expected)
+    for name, meta in current.items():
+        require(digest(file_bytes(raw / name, LIMIT)) == meta["sha256"])
+    state = "clone_verified"
+    output = expected
+    if restore:
+        replacement = work / "replacement.sqlite"
+        duplicate(backup, replacement, checksum)
+        inspect_image(replacement, chain.source, checksum, chain, attempt, pin)
+        write(work / "replace_pending.json", {**evidence, "replacement": checksum})
+        require(
+            inventory(root) == current and digest(file_bytes(replacement, LIMIT)) == checksum
+        )
+        require(verified_restore(root, chain, pin, attempt, expected) == (backup, checksum))
+        os.replace(replacement, root / DB)
+        sync(root)
+        sync(work)
+        inspect_image(root / DB, chain.source, checksum, chain, attempt, pin)
+        state = "restored_fenced"
+        output = checksum
+    write(work / "result.json", {**evidence, "state": state, "output_sha256": output})
+    acknowledge(work, "ack")
+    return dict(changed=True, state=state, output_sha256=output)
+
+
 def main() -> None:
     module = AnsibleModule(
         argument_spec=dict(
+            recovery_sha256=dict(type="str"),
             store=dict(type="str", required=True),
             manifest_sha256=dict(type="str", required=True),
             attempt=dict(type="str", required=True),
-            operation=dict(type="str", choices=["plan", "backup", "migrate"], default="plan"),
+            operation=dict(
+                type="str",
+                choices=["plan", "backup", "migrate", "recover_clone", "restore_backup"],
+                default="plan",
+            ),
         ),
         supports_check_mode=True,
     )
     job = Preparation()
     try:
         result = job.run(**module.params, check=module.check_mode)
-    except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError, OverflowError):
+    except (
+        KeyError,
+        OSError,
+        ValueError,
+        TypeError,
+        sqlite3.Error,
+        RecursionError,
+        OverflowError,
+    ):
         module.fail_json(
             changed=job.changed,
             state="incomplete" if job.changed else "blocked",
