@@ -1,5 +1,6 @@
 """Exercise both installed entry points using ephemeral signing keys."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -126,6 +127,16 @@ class Evidence(unittest.TestCase):
         self.check("verified")
         self.check("verified", "status")
 
+    def test_malformed_progress(self) -> None:
+        for phase in ("admission", "staging", "activation", "verification"):
+            self.check("unknown", "status", phase=phase, healthy=1)
+            self.check("unknown", "status", phase=phase, backend_exit=False)
+            self.check("unknown", "status", phase=phase, backend_exit=None)
+        self.check("unknown", "status", phase="activation", backend_exit=256)
+        self.check(
+            "unknown", "plan", phase="admission", backend_exit=None, installed=None, active=None
+        )
+
     def test_binding_and_missing_evidence(self) -> None:
         self.check("unknown", challenge="0" * 64)
         self.check("unknown", attempt="0" * 32)
@@ -171,11 +182,28 @@ class Evidence(unittest.TestCase):
                 tmp,
             )
             play = root / "gate.json"
-            for active in (NEW, OLD):
-                variables = {"ansibler_" + k: v for k, v in self.inputs.items()}
+            forbidden = root / "no-elevation"
+            forbidden.write_text("#!/bin/sh\ntouch " + str(root / "escalated") + "\nexit 99\n")
+            forbidden.chmod(0o700)
+            cli = Path(self.inputs["cli"])
+            policy = dict(
+                cli=str(cli),
+                sha256=hashlib.sha256(cli.read_bytes()).hexdigest(),
+                version="0.7.0",
+                authority_key=self.inputs["authority_key"],
+                observer_key=self.inputs["observer_key"],
+            )
+
+            def exercise(active: str = NEW, code: int = 2, **extra: Any) -> None:
+                variables: dict[str, Any] = {
+                    "ansibler_" + k: self.inputs[k]
+                    for k in ("attempt", "challenge", "requested", "manifest")
+                }
                 variables.update(
                     ansibler_gate="apply",
                     ansibler_bundle=json.dumps(self.bundle(active=active)),
+                    ansibler_controller=policy,
+                    **extra,
                 )
                 play.write_text(
                     json.dumps(
@@ -184,6 +212,8 @@ class Evidence(unittest.TestCase):
                                 hosts="localhost",
                                 connection="local",
                                 gather_facts=False,
+                                become=True,
+                                become_exe=str(forbidden),
                                 roles=["ansibler.lifecycle.revision_gate"],
                                 vars=variables,
                             )
@@ -196,5 +226,52 @@ class Evidence(unittest.TestCase):
                     "localhost,",
                     str(play),
                     *(["--check"] if active == OLD else []),
-                    code=0 if active == NEW else 2,
+                    code=code,
                 )
+                self.assertFalse((root / "escalated").exists())
+
+            exercise(code=0)
+            exercise(OLD)
+            exercise(ansible_become=True, ansible_become_exe=str(forbidden))
+            link = root / "link"
+            link.symlink_to(cli)
+            policy.update(cli=str(link))
+            exercise()
+            double = root / "double"
+            invoked = root / "invoked"
+            fake = dict(
+                accepted=True,
+                version=1,
+                phase="verification",
+                gate="apply",
+                state="verified",
+                attempt=self.context["attempt"],
+                requested=NEW,
+                admitted=NEW,
+                installed=NEW,
+                active=NEW,
+            )
+
+            def install(version: str, **override: Any) -> None:
+                double.write_text(
+                    "#!/usr/bin/python3\nimport sys, pathlib\n"
+                    + f"pathlib.Path({str(invoked)!r}).write_text(sys.argv[1])\n"
+                    + f"print({version!r} if sys.argv[1]=='--version' else {json.dumps({**fake, **override})!r})\n"
+                )
+                double.chmod(0o755)
+                policy.update(
+                    cli=str(double), sha256=hashlib.sha256(double.read_bytes()).hexdigest()
+                )
+
+            install("ansibler 0.1.0")
+            exercise()
+            self.assertEqual(invoked.read_text(), "--version")
+            install("ansibler 0.7.0", requested=OLD)
+            policy.update(sha256="0" * 64)
+            invoked.unlink()
+            exercise()
+            self.assertFalse(invoked.exists())
+            for bad in (dict(requested=OLD), dict(state="admitted"), dict(active=OLD)):
+                install("ansibler 0.7.0", **bad)
+                exercise()
+                self.assertEqual(invoked.read_text(), "evidence")

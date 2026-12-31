@@ -32,6 +32,30 @@ invalid CLI usage. Require a positive JSON verdict as well as exit 0.
 Retain the bounded verdict in private controller receipts. Never expose
 exact revision identifiers as consumer paths. Consumers use stable links.
 
+## One controller policy and independent measurement
+
+The operator owns one controller policy outside consumer repositories.
+It supplies the canonical CLI path, expected launcher SHA-256 and version,
+and the public pins used by the signed transport adapter. Never take them
+from candidate content. The role disables inherited become, rejects
+escalation variables and checks the effective UID before measuring the
+executable. It checks owner, mode, digest and version, disables argument
+expansion and requires the expected gate, attempt, requested and admitted
+target, phase, state and effective revisions. This assumes a stable,
+protected controller installation. A launcher checksum cannot authenticate
+the interpreter or imported libraries or prevent concurrent replacement.
+Provision and protect the whole environment separately.
+
+The observer measures actual state independently of the backend. It has
+no authority to choose a target. The two public pins separate signing
+purposes when transporting evidence across a trust boundary. They can
+serve multiple projects under the same controller policy. No per-project
+PKI is required. This release accepts signed transport only. A future A2b2
+local reader inside the trusted controller could pass independently
+measured typed observations and authenticated admission to the same
+decision logic. Keep that internal interface separate from parsing external
+input. Never fall back to unsigned input after verification fails.
+
 ## Version 1 wire contract
 
 The trusted controller supplies the expected attempt (32 lowercase hex),
@@ -56,12 +80,14 @@ manifest, matching the invocation.
 * The authority additionally signs admitted (target digest).
 * An independent observer additionally signs challenge, gate, phase,
   installed and active digests, healthy (boolean) and backend_exit
-  (integer 0–255 at verification, null for plan). Health must cover the
+  (integer 0–255 throughout apply/status, null for plan). Health must cover the
   full set declared in the measured manifest. Do not derive readback
   from backend stdout, intended configuration or the requested digest.
 
 Plan requires admission phase, matching requested and admitted targets
-and a healthy, consistent installed/active baseline. A healthy previous
+and a healthy, consistent installed/active baseline. Missing baseline
+evidence fails closed. First installation needs a future explicit contract.
+Malformed health or exit values yield unknown even in intermediate phases. A healthy previous
 release is valid here. Apply and status classify admission, staging and
 activation as incomplete with valid revision observations. Only verification
 with exit 0, matching installed and active targets and positive health passes.

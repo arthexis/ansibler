@@ -99,8 +99,13 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
         result.update(installed=installed, active=active)
         healthy = observation["healthy"]
         code = observation["backend_exit"]
+        require(type(healthy) is bool)
+        require(
+            (request.gate == "plan" and code is None)
+            or (request.gate != "plan" and type(code) is int and 0 <= code <= 255)
+        )
         if request.gate == "plan":
-            require(phase == "admission" and code is None and type(healthy) is bool)
+            require(phase == "admission")
             if admitted != request.requested:
                 return result
             if installed != active:
@@ -112,7 +117,6 @@ def evaluate(request: Request, data: bytes) -> dict[str, object]:
         elif phase != "verification":
             result.update(state="incomplete")
         else:
-            require(type(code) is int and 0 <= code <= 255 and type(healthy) is bool)
             if code != 0:
                 result.update(state="backend_failed")
             elif installed != admitted or active != admitted:
