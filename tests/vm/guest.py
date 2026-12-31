@@ -53,6 +53,8 @@ def install(state: Path) -> None:
             policy += f"[Timer]\nOnActiveSec=1s\nAccuracySec=100ms\nUnit={WRITERS[-1]}\n"
         else:
             policy += f"[Service]\nExecStart=/usr/bin/python3 -B {__file__} {unit}\nTimeoutStopSec=5\n"
+            if state.name == "deadline" and unit == WRITERS[-1]:
+                policy += "TimeoutStopSec=1\nExecStop=/usr/bin/sleep 10\n"
         (UNITS / unit).write_text(policy)
     ctl("daemon-reload")
     for unit in (*WRITERS, TIMER):
@@ -83,7 +85,9 @@ def read() -> Measurement:
     for unit in WRITERS:
         pid = int(ctl("show", "-p", "MainPID", "--value", unit))
         if pid:
-            seen.add((ROOT / (unit + ".revision")).read_text())
+            reported, digest = (ROOT / (unit + ".revision")).read_text().split()
+            expect(reported == str(pid))
+            seen.add(digest)
         else:
             healthy = False
     return Measurement(
@@ -93,11 +97,16 @@ def read() -> Measurement:
     )
 
 
+def group_events(unit: str) -> Path:
+    return Path("/sys/fs/cgroup/system.slice") / unit / "cgroup.events"
+
+
 def stopped() -> None:
     before = counters()
+    expect(Path("/sys/fs/cgroup/cgroup.controllers").is_file())
     for unit in (TIMER, *WRITERS):
         expect(active(unit) == "inactive")
-        group = Path("/sys/fs/cgroup/system.slice") / unit / "cgroup.events"
+        group = group_events(unit)
         expect(not group.exists() or "populated 0" in group.read_text().splitlines())
     time.sleep(1.5)
     expect(before == counters())
@@ -106,6 +115,11 @@ def stopped() -> None:
 def admit(state: Path, attempt: str) -> None:
     (state / "fence").mkdir()
     record(state, f"admitted {attempt} {REV} {ROOT.stat().st_ino} {BOOT.read_text().strip()}")
+    parent = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
 
 
 def exercise(case: str) -> None:
@@ -114,11 +128,27 @@ def exercise(case: str) -> None:
     install(state)
     start()
     expect(inspect_local("plan", REV, REV, read)["accepted"] is True)
+    for unit in WRITERS:
+        expect("populated 1" in group_events(unit).read_text().splitlines())
+        expect(ctl("show", "-p", "ControlGroup", "--value", unit) == f"/system.slice/{unit}")
     admit(state, "A")
     record(state, "cut")
     ctl("stop", TIMER)
     for unit in reversed(WRITERS):
-        ctl("stop", unit)
+        try:
+            ctl("stop", unit)
+        except subprocess.CalledProcessError:
+            if case != "deadline" or unit != WRITERS[-1]:
+                raise
+        if case == "deadline" and unit == WRITERS[-1]:
+            expect(ctl("show", "-p", "Result", "--value", unit) == "timeout")
+            expect(active(unit) == "failed")
+            record(state, "stop_timeout")
+            # Discard this case. Only test cleanup can reset the failed unit.
+            ctl("stop", WRITERS[0])
+            ctl("reset-failed", unit)
+            stopped()
+            return
     stopped()
     record(state, "quiesced")
     if case == "interrupted":
@@ -133,6 +163,7 @@ def exercise(case: str) -> None:
             ctl("stop", WRITERS[-1])
         verdict = inspect_local("apply", REV, REV, read, backend_exit=0)
         expect(verdict["accepted"] is (case == "normal"))
+        expect(verdict["state"] == ("verified" if case == "normal" else "unhealthy"))
         record(state, str(verdict["state"]))
     finally:
         permit.unlink()
@@ -146,7 +177,7 @@ def main() -> None:
     if len(sys.argv) > 1:
         unit = sys.argv[1]
         expect(unit in WRITERS)
-        (ROOT / (unit + ".revision")).write_text(REV)
+        (ROOT / (unit + ".revision")).write_text(f"{os.getpid()} {REV}")
         with (ROOT / unit).open("ab", buffering=0) as counter:
             while True:
                 counter.write(b"x")
@@ -154,6 +185,7 @@ def main() -> None:
     if ROOT.exists():
         state = ROOT / "interrupted"
         receipt = (state / "receipt").read_text()
+        expect(receipt.startswith(f"admitted A {REV} {ROOT.stat().st_ino} "))
         expect(receipt.endswith("quiesced\n") and BOOT.read_text().strip() not in receipt)
         for attempt in ("B", "A"):
             try:
@@ -164,6 +196,7 @@ def main() -> None:
                 raise RuntimeError
         ctl("start", *WRITERS, TIMER)
         stopped()
+        expect((ROOT / "deadline" / "receipt").read_text().endswith("stop_timeout\n"))
         record(state, "PASS")
         print("ANSIBLER_VM PASS", flush=True)
         ctl("--no-block", "poweroff")
@@ -173,6 +206,7 @@ def main() -> None:
         (ROOT / unit).touch()
     exercise("normal")
     exercise("unhealthy")
+    exercise("deadline")
     child = os.fork()
     if child == 0:
         exercise("interrupted")
