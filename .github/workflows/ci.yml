@@ -26,6 +26,9 @@ jobs:
           ruff format --check src tests collection/plugins
           ruff check src tests collection/plugins
           mypy
+          ruff format --check extensions/gway/plugins
+          ruff check extensions/gway/plugins
+          mypy extensions/gway/plugins
       - name: Build and exercise the wheel
         run: |
           python -m build --no-isolation
@@ -96,3 +99,35 @@ jobs:
           apt-get update -qq
           apt-get install -yq --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools systemd-sysv python3-cryptography e2fsprogs
           bash tests/vm/boot.sh
+
+  r9b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: arthexis/gway-remote-rust
+          ref: 764bdce22356e205ed29c8fca319f5490d18ab01
+          persist-credentials: false
+          path: r9b
+      - name: Build pinned local CLI
+        working-directory: r9b
+        run: |
+          test "$(git rev-parse HEAD)" = 764bdce22356e205ed29c8fca319f5490d18ab01
+          cargo build --locked --bin gway-remote
+          sha256sum target/debug/gway-remote
+      - name: Run offline installed collection against R9b
+        run: |
+          mkdir fixture
+          cp -r extensions/gway requirements-runtime.txt tests/integration/r9b.py fixture/
+          cp r9b/target/debug/gway-remote fixture/
+          docker build -t local-r9b -f - fixture <<'DOCKER'
+          FROM python:3.12-trixie
+          COPY . /lab/
+          RUN useradd -u 10001 -d /lab/owner -M fixture
+          RUN pip install --only-binary=:all: --require-hashes -r /lab/requirements-runtime.txt
+          DOCKER
+          docker run --rm --network none local-r9b python -u /lab/r9b.py
