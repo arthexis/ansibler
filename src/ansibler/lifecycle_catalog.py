@@ -11,9 +11,9 @@ from typing import Any
 from ruamel.yaml import YAML
 
 FQCN = "ansibler.lifecycle.sqlite_migrate"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 # Sorted Galaxy manifests, including every reviewed file digest.
-RELEASE = "e69a039708d7277e82bd8fb8d9008a2475b5a480b3d679b5642caa1e555614ed"
+RELEASE = "347023a18064072d233064993f7d43d280f0ddde430f9b5dee5bc562432911d1"
 MODULE = "plugins/modules/sqlite_migrate.py"
 
 
@@ -106,5 +106,5 @@ def _literal(source: bytes) -> dict[str, Any]:
     if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
         raise ValueError("missing literal documentation")
     doc: dict[str, Any] = YAML(typ="safe", pure=True).load(value.value)
-    _require(doc["module"] == "sqlite_migrate" and doc["version_added"] == VERSION)
+    _require(doc["module"] == "sqlite_migrate" and doc["version_added"] == "0.5.0")
     return doc

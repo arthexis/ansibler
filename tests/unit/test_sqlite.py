@@ -262,7 +262,121 @@ sys.exit(1)
             },
         )
 
+    def upgrade(self, sql: str = "CREATE TABLE second(k TEXT PRIMARY KEY, v INTEGER);") -> None:
+        manifest = json.loads(self.manifest.read_bytes())
+        manifest.update(
+            schema="sqlite-v2",
+            revision="e" * 64,
+            source_sha256=sha(self.db.read_bytes()),
+            target=3,
+        )
+        (self.store / "later.sql").write_text(sql)
+        manifest["migrations"].append(
+            dict(id="later", source=2, target=3, sha256=sha(sql.encode()))
+        )
+        self.manifest.write_text(json.dumps(manifest))
+        self.pin = sha(self.manifest.read_bytes())
+
+    def migrate(self) -> None:
+        Preparation().run(str(self.store), self.pin, ATTEMPT, "migrate", False)
+
+    def test_migration_admission(self) -> None:
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.upgrade("CREATE TABLE test(v TEXT); COMMIT;")
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.upgrade()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO p VALUES(77)")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.assertFalse(self.guard.exists())
+
+    def test_atomic_failure(self) -> None:
+        self.upgrade("CREATE TABLE invalid(k TEXT, k INTEGER);")
+        with self.assertRaises(sqlite3.Error):
+            self.migrate()
+        self.assertEqual(self.db.read_bytes(), self.before[self.db.name][0])
+        self.assertTrue((self.guard / "intent.json").exists())
+        self.assertFalse((self.guard / "migration_ack").exists())
+        with self.assertRaises(ValueError):
+            self.migrate()
+
+    def test_corrupt_backup_before_commit(self) -> None:
+        from collection.plugins.modules.sqlite_migrate import write
+
+        self.upgrade()
+
+        def damage(path: Path, data: dict[str, object]) -> None:
+            write(path, data)
+            if path.name == "commit_pending.json":
+                (self.dest / ATTEMPT / "backup.sqlite").write_bytes(b"corrupt")
+
+        with (
+            patch("collection.plugins.modules.sqlite_migrate.write", side_effect=damage),
+            self.assertRaises(ValueError),
+        ):
+            self.migrate()
+        self.assertEqual(self.db.read_bytes(), self.before[self.db.name][0])
+        self.assertFalse((self.guard / "migration_ack").exists())
+
+    def test_kill_before_commit(self) -> None:
+        self.interrupt(False)
+
+    def test_kill_after_commit(self) -> None:
+        self.interrupt(True)
+
+    def interrupt(self, committed: bool) -> None:
+        self.upgrade()
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import os,sys,signal
+from collection.plugins.modules import sqlite_migrate as m
+write=m.write
+def interrupt(path,data):
+    if path.name=="migration.json" and sys.argv[3]=="True":
+        os.kill(os.getpid(),signal.SIGKILL)
+    write(path,data)
+    if path.name=="commit_pending.json" and sys.argv[3]=="False":
+        os.kill(os.getpid(),signal.SIGKILL)
+m.write=interrupt
+m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"migrate",False)
+""",
+                str(self.store),
+                self.pin,
+                str(committed),
+            ],
+            timeout=15,
+        )
+        self.assertEqual(child.returncode, -9)
+        self.assertTrue((self.guard / "commit_pending.json").exists())
+        self.assertFalse((self.guard / "migration_ack").exists())
+        if committed:
+            with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertEqual(
+                    db.execute("SELECT count(*) FROM ansibler_history").fetchone(), (2,)
+                )
+        else:
+            self.assertTrue((self.store / "store.sqlite-journal").exists())
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.assertEqual(before, self.snapshot())
+
     def test_installed_play(self) -> None:
+        self.play(False)
+
+    def test_installed_migration(self) -> None:
+        self.upgrade()
+        self.before = self.snapshot()
+        self.play(True)
+
+    def play(self, migrate: bool) -> None:
         env = {
             **os.environ,
             "ANSIBLE_COLLECTIONS_PATH": str(self.root),
@@ -283,7 +397,7 @@ sys.exit(1)
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-lifecycle-0.5.0.tar.gz",
+            "./ansibler-lifecycle-0.6.0.tar.gz",
             "--offline",
             "-p",
             str(self.root),
@@ -318,6 +432,38 @@ sys.exit(1)
             "ansible_python_interpreter=" + sys.executable,
             str(play),
         )
+        if migrate:
+            play.write_text(
+                play.read_text()
+                .replace("operation: backup", "operation: migrate")
+                .replace("backup_verified", "migrated_fenced")
+            )
+            run(
+                "ansibler",
+                "check",
+                str(play.parent),
+                "--json",
+                "--lifecycle-root",
+                str(self.root),
+            )
+            run(*args, "--check")
+            self.assertEqual(self.snapshot(), self.before)
+            run(*args)
+            self.assertTrue((self.guard / "migration_ack").is_dir())
+            receipt = json.loads((self.guard / "migration.json").read_bytes())
+            self.assertEqual(receipt["final_sha256"], sha(self.db.read_bytes()))
+            self.assertEqual(receipt["revision"], "e" * 64)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+                self.assertEqual(
+                    db.execute(
+                        "SELECT id,target,manifest FROM ansibler_history ORDER BY target"
+                    ).fetchall(),
+                    [("next", 2, self.pin), ("later", 3, self.pin)],
+                )
+                self.assertEqual(db.execute("SELECT * FROM p").fetchall(), [(42,)])
+            self.assertIn("blocked", run(*args, code=2))
+            return
         check = ("ansibler", "check", str(play.parent), "--json")
         approved = (*check, "--lifecycle-root", str(self.root))
 
@@ -347,7 +493,7 @@ sys.exit(1)
         manifest = package / "MANIFEST.json"
         for path, data in (
             (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
-            (manifest, manifest.read_text().replace("0.5.0", "0.5.1")),
+            (manifest, manifest.read_text().replace("0.6.0", "0.5.1")),
         ):
             old = path.read_bytes()
             try:

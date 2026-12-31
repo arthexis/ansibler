@@ -1,9 +1,10 @@
 # SQLite preparation in the disposable laboratory
 
 Collection 0.5.0 introduces `ansibler.lifecycle.sqlite_migrate`. A3a ends
-with a verified backup of the **source** version. The module never applies
-SQL, opens admission, restores data or marks a migration complete. A
-consumer requiring those operations must stop at planning.
+with a verified backup of the **source** version. Collection 0.6.0 adds
+one fenced additive upgrade for existing disposable databases. The module
+never opens admission or restores data. The sqlite-v1 example below is
+still limited to plan and backup.
 
 ## Admission
 
@@ -125,10 +126,61 @@ the play. Module effects remain unverified by static analysis. A separate proces
 checks SQLite contention at admission and receipt time. These tests
 do not prove systemd integration or power loss durability.
 
-A3b must address raw custody and controlled recovery of WAL and hot
-journals, SIGKILL and storage faults, integration with service fencing,
-transactional forward execution and independent schema/data postconditions.
-Sidecars and WAL headers currently block admission. Never discard journals.
-Future restoration requires a compatible code/data pair and proof that
-no new production writes or effects would be lost. Otherwise reconcile
-forward. Publication, activation and recovery commands remain separate.
+## A3b1 · first additive upgrade
+
+Use the same private directory and cooperative writer protocol. In the
+example above change schema to sqlite-v2 and add two required fields.
+Set revision to the admitted release digest and source_sha256 to the
+expected exact clean source image digest. Both are 64 lowercase hex
+digits bound by the trusted manifest pin. The release identity is an
+admission input. It does not establish the running application revision.
+Only use a controlled offline baseline with no existing ansibler_history.
+Reject unknown writers, systemd-managed installations and first installs
+at the controller. Unit names alone do not certify service state.
+
+Each reviewed file contains exactly one additive statement such as
+`CREATE TABLE events(id INTEGER PRIMARY KEY, value TEXT);`. The grammar
+allows lowercase simple identifiers, uppercase keywords, up to 32 columns
+of INTEGER, TEXT, REAL or BLOB with optional PRIMARY KEY and at most
+8192 bytes per step. No comments, expressions, DML, attached databases,
+transaction commands, triggers or PRAGMAs. Plan checks the grammar,
+digest, versions, snapshot and table availability. SQLite still decides
+SQL validity at execution. The installed CLI validates operation against
+the pinned offline 0.6.0 collection before the play.
+
+Use operation migrate in one call. Check mode returns planned. A separate
+backup operation consumes the cut and cannot be continued. The module
+holds the exclusive directory flock and SQLite reservation from backup
+through the migration transaction. Compliant writers must still reject
+cut after the SQLite commit and after the module exits.
+
+1. The existing receipt and acknowledged marker refer **only to backup**.
+   The module syncs intent.json before DDL. It executes the admitted steps
+   in order with foreign keys enabled and synchronous FULL. All schema
+   changes, per-step history with attempt, SQL hash, revision and manifest
+   pin, and user_version share one transaction.
+2. Check integrity, foreign keys, target, ordered history and stored table
+   definitions. Sync commit_pending.json and recheck the backup digest
+   before COMMIT. Errors before commit close the uncommitted connection
+   for SQLite rollback. No inverse SQL runs.
+3. Sync and reopen the same database, repeat verification, hash the final
+   snapshot and recheck the backup. Require success, cut/migration.json
+   with migrated_fenced and cut/migration_ack together. The fence stays
+   occupied even on success. No automatic replay or service restart.
+4. An incomplete result may include a committed database. Preserve every
+   file. A pending marker is not commit evidence. Real child SIGKILL tests
+   cover both sides of commit, leaving a journal before commit or a durable
+   ledger after commit. The tests do not prove a hot journal, storage failure
+   recovery or a power cut.
+
+## Further increments
+
+A3b2 needs coherent raw custody for WAL and hot journals, recovery in a
+disposable copy, and reconciliation of ledger, source, backup and receipts.
+Today any sidecar or WAL header blocks admission. Never discard journals.
+A3b3 must bind effective systemd service and timer quiescence to this cut
+and independently authorize restart in the guest. No production service
+adapter exists. Later work includes multiple admitted releases, new installs
+and restore only with compatible code and proof of no subsequent writes or
+effects before activation. Otherwise reconcile forward. Publication and
+activation remain separate.
