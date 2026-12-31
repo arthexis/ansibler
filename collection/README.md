@@ -16,3 +16,10 @@ ansibler_requested and ansibler_bundle (JSON string) from a trusted play.
 Protect the variables, environment and logging. The role checks signed
 evidence even in check mode and performs no service operations.
 See docs/evidence.md in the repository for the trust boundary.
+
+## Internal rehearsal API (0.2.0)
+
+The controller-side Python module plugins/module_utils/lifecycle.py uses
+the installed Ansibler 0.8.0 trusted reader. It is not a remote Ansible
+module or a deploy entry point. Only the disposable QEMU test supplies a
+systemd adapter. See docs/systemd-lab.md for the complete operating envelope.

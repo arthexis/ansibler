@@ -176,10 +176,15 @@ class Evidence(unittest.TestCase):
                 "ansible-galaxy",
                 "collection",
                 "install",
-                "./ansibler-lifecycle-0.1.0.tar.gz",
+                "./ansibler-lifecycle-0.2.0.tar.gz",
                 "--offline",
                 "-p",
                 tmp,
+            )
+            run(
+                "python",
+                "-c",
+                "from ansible_collections.ansibler.lifecycle.plugins.module_utils.lifecycle import rehearse",
             )
             play = root / "gate.json"
             forbidden = root / "no-elevation"
