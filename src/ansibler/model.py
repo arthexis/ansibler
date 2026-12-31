@@ -63,6 +63,7 @@ class Artifact:
     edges: tuple[Edge, ...]
     declaration: Release | str | None = None
     shadow_policy: bool = False
+    play_context: Context = ()
 
 
 @dataclass(frozen=True)

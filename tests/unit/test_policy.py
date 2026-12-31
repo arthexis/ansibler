@@ -130,3 +130,50 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(
             result.stdout, subprocess.run(cmd, capture_output=True, text=True).stdout
         )
+
+    def test_installed_closed_phase_context(self) -> None:
+        # No migration and no DB004 warning to mask an otherwise clean result.
+        text = self.release.read_text()
+        self.release.write_text(
+            text[: text.index("migrations:")]
+            + "migrations: {}\n"
+            + text[text.index("entrypoints:") :]
+        )
+        (self.root / "migrations/r2/primary/main.yml").unlink()
+        for attribute, unit, rule in [
+            ("collections: [example.demo]", "daemon_reload: true", None),
+            ("", "daemon_reexec: true", "SCOPE004"),
+            ("", "daemon-reexec: true", "SCOPE004"),
+            ("", "name: api, state: started, scope: user", "SCOPE004"),
+            ("", "name: api, state: started, scope: global", "SCOPE004"),
+            ("", "name: api, state: started, scope: system", None),
+            ("vars_files: ['{{ source }}']", "daemon_reload: true", "PHASE003"),
+            ("vars_prompt: [{name: answer}]", "daemon_reload: true", "PHASE003"),
+            ("vars: [{services: {}}]", "daemon_reload: true", "DEC002"),
+            ("vars: {ansible_host: fixednode}", "daemon_reload: true", "NODE001"),
+            ("vars: [{ansible_host: fixednode}]", "daemon_reload: true", "NODE001"),
+            ("vars: {nested: {x: '{{ value }}'}}", "daemon_reload: true", "PHASE003"),
+            ("gather_facts: '{{ enabled }}'", "daemon_reload: true", "PHASE003"),
+            ("fact_path: /tmp/facts", "daemon_reload: true", "PHASE003"),
+        ]:
+            with self.subTest(attribute=attribute, unit=unit):
+                self.pre.write_text(
+                    f"- hosts: localhost\n  {attribute}\n  tasks:\n    - ansible.builtin.ping: {{}}\n"
+                )
+                self.cut.write_text(f"- ansible.builtin.systemd_service: {{{unit}}}\n")
+                result = subprocess.run(
+                    ["ansibler", "check", str(self.root), "-j"], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, int(rule is not None), result)
+                items = json.loads(result.stdout)["diagnostics"]
+                self.assertNotIn("DB004", [d["rule"] for d in items])
+                if rule:
+                    self.assertIn(
+                        rule, [d["rule"] for d in items if d["level"] == "error"], items
+                    )
+                else:
+                    self.assertEqual(items, [])
+
+    def test_empty_play_keeps_dynamic_context(self) -> None:
+        self.pre.write_text("- hosts: localhost\n  vars_files: ['{{ source }}']\n  tasks: []")
+        self.assertIn("PHASE003", self.errors())

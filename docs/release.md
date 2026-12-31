@@ -81,3 +81,21 @@ writer completeness, gate execution, implicit fact gathering, filesystem
 identity, alias protection, actual service state, backup consistency,
 rollback safety or absence of historical replay. It does not inspect SQL,
 resolve node profiles, schedule hooks or deploy releases.
+
+### Explicit play context and systemd scope
+
+The graph retains explicit play context even when there are no task
+nodes. In declared phases, PHASE003 also blocks vars_files, vars_prompt,
+fact_path, templated inline variables and dynamic play attributes such
+as gather_facts. A literal collections list alone leaves a literal builtin
+FQCN unchanged. Inline vars in mapping or list form are inspected for
+reserved policy keys and direct host identity assignments including
+ansible_host. No inventory evaluation, prompt, variable file loading or
+general variable resolution takes place. Implicit facts remain outside
+the evidence boundary.
+
+SCOPE004 limits systemd_service to the system manager. An explicitly
+selected user or global manager can have different units with the same
+name. Manager re-execution (including the daemon-reexec alias) is blocked.
+Literal daemon_reload alone remains valid in cut. This distinction does
+not establish which units are actually installed or active.

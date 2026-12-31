@@ -79,10 +79,10 @@ def verify_scan(target: Path, work: Path) -> None:
         "files": 1,
         "tasks": 7,
         "errors": 0,
-        "unverified": 8,
+        "unverified": 9,
     }
     rules = [item["rule"] for item in json.loads(output)["diagnostics"]]
-    assert rules.count("TASK003") == 4 and rules.count("TASK002") == 4
+    assert rules.count("TASK003") == 5 and rules.count("TASK002") == 4
     assert snapshot(source) == before
 
     broken = shutil.copytree(source, work / "invalid")

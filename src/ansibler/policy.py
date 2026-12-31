@@ -25,6 +25,7 @@ RULES = {
     "PHASE004": "migration reachable outside its declared cut entry",
     "SCOPE003": "write target outside declared service or staging scope",
     "PHASE005": "check_mode disabled, global check cannot establish safety",
+    "SCOPE004": "only system manager units and daemon reload are supported",
     "ARG001": "copy cannot combine src and content",
     "ARG002": "systemd_service state requires a unit name",
 }
@@ -106,12 +107,14 @@ def _phases(graph: Graph, release: Release, origin: Span, issues: set[Diagnostic
         ):
             report(origin, "PHASE004")
         nodes: tuple[Edge | Task, ...] = (*artifact.edges, *artifact.tasks)
+        modifiers = set(artifact.play_context)
         for node in nodes:
-            for mod in node.context:
-                rule = {"node_selector": "NODE001", "check_disabled": "PHASE005"}.get(
-                    mod.keyword, "PHASE003"
-                )
-                report(mod.span, rule)
+            modifiers.update(node.context)
+        for mod in modifiers:
+            rule = {"node_selector": "NODE001", "check_disabled": "PHASE005"}.get(
+                mod.keyword, "PHASE003"
+            )
+            report(mod.span, rule)
         for edge in artifact.edges:
             if edge.target is None:
                 report(edge.span, "PHASE002")
@@ -120,6 +123,10 @@ def _phases(graph: Graph, release: Release, origin: Span, issues: set[Diagnostic
         for task in artifact.tasks:
             args = json.loads(task.arguments_json)
             if task.original == "ansible.builtin.systemd_service":
+                if args.get("scope", "system") != "system" or any(
+                    args.get(k, False) is not False for k in ("daemon_reexec", "daemon-reexec")
+                ):
+                    report(task.span, "SCOPE004")
                 names = [args[k] for k in ("name", "service", "unit") if k in args]
                 if any(
                     not isinstance(n, str)
