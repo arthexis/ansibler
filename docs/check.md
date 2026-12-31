@@ -125,3 +125,36 @@ case stderr reports failure and no complete JSON report is guaranteed.
 CI scans the committed tree with the installed wheel. The CLI installed
 by the generated playbook repeats that check twice, compares output bytes
 and snapshots, then verifies a missing import and an invalid boolean in a disposable copy.
+
+## Optional lifecycle contract in A3a
+
+Use a dedicated, clean offline Galaxy installation outside the scanned
+tree. Pass the absolute directory that contains ansible_collections.
+
+```sh
+ansibler check ansible/ --lifecycle-root /opt/controller/collections --json
+```
+
+Only ansibler.lifecycle.sqlite_migrate from the reviewed 0.5.0 package
+is added. Without the option the builtin catalog stays unchanged and
+this action yields MOD001. An explicitly requested missing, altered,
+unsafe or incompatible installation blocks the scan with exit 2.
+Neither project configuration nor ANSIBLE_COLLECTIONS_PATH opts in.
+Use a stable controller-owned directory and trusted parents, without
+symlinks, extra files, writable group/other permissions or concurrent
+changes. A private temporary installation may sit under sticky root-owned
+/tmp. Keep runtime plugin discovery isolated separately.
+
+The installed scanner pins the canonical Galaxy metadata and inventory.
+Verify the FILES.json digest first, then omit that order-dependent digest
+from MANIFEST.json, sort the file entries by name and hash the two parsed
+documents together using Python json.dumps with sort_keys=True. A release
+requires review of that pin and all package changes. Every installed
+payload must match its listed digest. Only the verified module's literal
+DOCUMENTATION is read through AST and safe YAML. The scanner never adds
+the directory to Python or Ansible plugin paths. The collection test
+compares documented options against the actual AnsibleModule argument_spec.
+
+This checks literal argument contracts through MOD002–MOD007. Dynamic
+arguments retain TASK002. The result does not certify execution identity,
+phase safety, database state, writer fencing or a valid migration chain.

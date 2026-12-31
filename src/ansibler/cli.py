@@ -50,6 +50,11 @@ def main() -> int:
     )
     inspect.add_argument("directory", nargs="?", type=Path)
     inspect.add_argument("--target", action="append", type=Path)
+    inspect.add_argument(
+        "--lifecycle-root",
+        type=Path,
+        help="absolute offline Galaxy installation root for the pinned lifecycle contract",
+    )
     inspect.add_argument("-j", "--json", action="store_true")
     inspect.add_argument("-t", "--timed", action="store_true")
     evidence = operations.add_parser(
@@ -89,7 +94,7 @@ def main() -> int:
     start = monotonic()
     try:
         if args.operation == "check":
-            return check(target, args.json)
+            return check(target, args.json, args.lifecycle_root)
         if (args.template == CONSUMER) != (args.provider is not None):
             parser.error("--provider is required exclusively for consumer-v1")
         entries = scaffold(target, write=args.write, provider=args.provider)

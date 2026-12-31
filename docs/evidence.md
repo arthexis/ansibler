@@ -10,7 +10,7 @@ cannot install or activate a package, migrate a store or recover an attempt.
 
 Build the collection with `ansible-galaxy collection build collection` and
 install the resulting tarball with `ansible-galaxy collection install --offline
-./ansibler-lifecycle-0.4.0.tar.gz` in an isolated controller. Pin both the
+./ansibler-lifecycle-0.5.0.tar.gz` in an isolated controller. Pin both the
 collection and the CLI from trusted builds. See [role inputs](../collection/README.md).
 The native command task passes an argument vector and JSON stdin, suppresses
 the evidence in task logs, and runs this read-only check even under --check.
