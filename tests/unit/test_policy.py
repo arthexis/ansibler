@@ -1,27 +1,14 @@
 import json
 import shutil
-import subprocess
-import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from ansibler.declaration import Release
 from ansibler.graph import scan
 from ansibler.policy import check
-
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/deployment"
-NEGATIVE = FIXTURE.parent / "unsafe-preflight.yml"
+from tests.policy_fixture import PolicyFixture
 
 
-class PolicyTests(unittest.TestCase):
-    def setUp(self) -> None:
-        work = TemporaryDirectory()
-        self.addCleanup(work.cleanup)
-        self.root = shutil.copytree(FIXTURE, Path(work.name) / "example")
-        self.release = self.root / "release.yml"
-        self.pre = self.root / "hooks/inspect.yml"
-        self.cut = self.root / "hooks/switch.yml"
-
+class PolicyTests(PolicyFixture):
     def errors(self) -> set[str]:
         return {d.rule for d in check(scan(self.root)).diagnostics if d.level == "error"}
 
@@ -95,8 +82,9 @@ class PolicyTests(unittest.TestCase):
             "third.party.probe: {}",
             "ansible.builtin.stat: {path: '{{ path }}'}",
         ]:
-            self.pre.write_text("- " + action)
-            self.assertIn("PHASE002", self.errors())
+            with self.subTest(action=action):
+                self.pre.write_text("- " + action)
+                self.assertIn("PHASE002", self.errors())
 
     def test_node_and_post_cut(self) -> None:
         (
@@ -115,86 +103,32 @@ class PolicyTests(unittest.TestCase):
         self.cut.write_text("- ansible.builtin.systemd_service: {daemon_reload: true}")
         self.assertEqual(self.errors(), set())
 
-    def test_installed_preflight(self) -> None:
-        shutil.copy(NEGATIVE, self.pre)
-        cmd = ["ansibler", "check", str(self.root), "-j"]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result)
-        diagnostics = json.loads(result.stdout)["diagnostics"]
-        self.assertEqual(
-            [d["span"]["line"] for d in diagnostics if d["rule"] == "PHASE005"], [3, 6]
-        )
-        self.assertTrue(
-            {"MOD001", "PHASE001", "PHASE002", "PHASE003"} <= {d["rule"] for d in diagnostics}
-        )
-        self.assertEqual(
-            result.stdout, subprocess.run(cmd, capture_output=True, text=True).stdout
-        )
-
-    def test_installed_closed_phase_context(self) -> None:
-        # No migration and no DB004 warning to mask an otherwise clean result.
-        text = self.release.read_text()
-        self.release.write_text(
-            text[: text.index("migrations:")]
-            + "migrations: {}\n"
-            + text[text.index("entrypoints:") :]
-        )
-        (self.root / "migrations/r2/primary/main.yml").unlink()
-        for attribute, unit, rule in [
-            ("collections: [example.demo]", "daemon_reload: true", None),
-            ("", "daemon_reexec: true", "SCOPE004"),
-            ("", "daemon-reexec: true", "SCOPE004"),
-            ("", "name: api, state: started, scope: user", "SCOPE004"),
-            ("", "name: api, state: started, scope: global", "SCOPE004"),
-            ("", "name: api, state: started, scope: system", None),
-            ("vars_files: ['{{ source }}']", "daemon_reload: true", "PHASE003"),
-            ("vars_prompt: [{name: answer}]", "daemon_reload: true", "PHASE003"),
-            ("vars: {ansible_connection: local}", "daemon_reload: true", "PHASE003"),
-            (
-                "vars: {ansible_python_interpreter: /tmp/example}",
-                "daemon_reload: true",
-                "PHASE003",
-            ),
-            ("vars: {ansible_port: 2222}", "daemon_reload: true", "PHASE003"),
-            (
-                "vars: [{local_label: demo}, {ansible_port: 2222}]",
-                "daemon_reload: true",
-                "PHASE003",
-            ),
-            ("vars: [{ansible_connection: local}]", "daemon_reload: true", "PHASE003"),
-            (
-                "vars: [{ansible_python_interpreter: /tmp/example}]",
-                "daemon_reload: true",
-                "PHASE003",
-            ),
-            ("vars: {ansible_future_setting: demo}", "daemon_reload: true", "PHASE003"),
-            ("vars: {local_label: demo}", "daemon_reload: true", None),
-            ("vars: [{local_label: demo}, {app_port: 2222}]", "daemon_reload: true", None),
-            ("vars: [{services: {}}]", "daemon_reload: true", "DEC002"),
-            ("vars: {ansible_host: fixednode}", "daemon_reload: true", "NODE001"),
-            ("vars: [{ansible_host: fixednode}]", "daemon_reload: true", "NODE001"),
-            ("vars: {nested: {x: '{{ value }}'}}", "daemon_reload: true", "PHASE003"),
-            ("gather_facts: '{{ enabled }}'", "daemon_reload: true", "PHASE003"),
-            ("fact_path: /tmp/facts", "daemon_reload: true", "PHASE003"),
-        ]:
-            with self.subTest(attribute=attribute, unit=unit):
-                self.pre.write_text(
-                    f"- hosts: localhost\n  {attribute}\n  tasks:\n    - ansible.builtin.ping: {{}}\n"
-                )
-                self.cut.write_text(f"- ansible.builtin.systemd_service: {{{unit}}}\n")
-                result = subprocess.run(
-                    ["ansibler", "check", str(self.root), "-j"], capture_output=True, text=True
-                )
-                self.assertEqual(result.returncode, int(rule is not None), result)
-                items = json.loads(result.stdout)["diagnostics"]
-                self.assertNotIn("DB004", [d["rule"] for d in items])
-                if rule:
-                    self.assertIn(
-                        rule, [d["rule"] for d in items if d["level"] == "error"], items
-                    )
-                else:
-                    self.assertEqual(items, [])
-
     def test_empty_play_keeps_dynamic_context(self) -> None:
         self.pre.write_text("- hosts: localhost\n  vars_files: ['{{ source }}']\n  tasks: []")
         self.assertIn("PHASE003", self.errors())
+
+    def test_shared_task_decoded_once_across_three_phases(self) -> None:
+        for hook in (self.pre, self.root / "hooks/health.yml"):
+            hook.write_text("- ansible.builtin.import_tasks: switch.yml")
+        graph = scan(self.root)
+        with patch("ansibler.policy.json.loads", wraps=json.loads) as decode:
+            result = check(graph)
+        self.assertEqual(decode.call_count, sum(len(a.tasks) for a in graph.artifacts))
+        writes = [d.span.path for d in result.diagnostics if d.rule == "PHASE001"]
+        self.assertEqual(writes, ["hooks/switch.yml"])
+
+    def test_direct_bindings_only(self) -> None:
+        for value, expected in [
+            ("{local: {ansible_host: demo, services: {}}}", set()),
+            (
+                "[{local: demo}, {ansible_host: demo, services: {}}]",
+                {"NODE001", "PHASE003", "DEC002"},
+            ),
+        ]:
+            with self.subTest(value=value):
+                self.pre.write_text(f"- hosts: localhost\n  vars: {value}\n  tasks: []")
+                self.assertEqual(self.errors(), expected)
+
+    def test_unreachable_task_still_checks_arguments(self) -> None:
+        (self.root / "unused.yml").write_text("- ansible.builtin.copy: {src: a, content: b}")
+        self.assertEqual(self.errors(), {"ARG001", "SCOPE002"})

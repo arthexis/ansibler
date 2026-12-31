@@ -36,6 +36,8 @@ jobs:
           cp requirements-runtime.txt wheelhouse/
           python -m pip install --no-index dist/*.whl
           python -m unittest discover -s tests/unit -v
+      - name: Exercise installed policy CLI
+        run: python -m unittest discover -s tests/integration -v
       - name: Scan the committed scaffold with the installed CLI
         run: |
           ansibler check ansible/ --json
