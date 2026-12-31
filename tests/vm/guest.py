@@ -2,8 +2,10 @@
 
 import hashlib
 import os
+import secrets
 import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +13,7 @@ from pathlib import Path
 
 from ansibler.local import Measurement
 from collection.plugins.module_utils.lifecycle import Plan, Topology, binding, preview, rehearse
+from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
 
 ROOT = Path("/var/lib/ansibler-test")
 UNITS = Path("/etc/systemd/system")
@@ -153,6 +156,196 @@ def stopped() -> None:
     expect(before == counters())
 
 
+def matches_unit(unit: str, expected: str) -> bool:
+    require_guest()
+    path = UNITS / unit
+    if (
+        path.is_symlink()
+        or path.stat().st_uid != 0
+        or path.stat().st_mode & 0o022
+        or path.read_text() != expected
+    ):
+        return False
+    data = ctl(
+        "show",
+        "--all",
+        "-p",
+        "FragmentPath,DropInPaths,NeedDaemonReload,LoadState",
+        unit,
+    )
+    attrs = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
+    if (
+        attrs.get("FragmentPath") != str(path)
+        or attrs.get("DropInPaths") != ""
+        or attrs.get("NeedDaemonReload") != "no"
+        or attrs.get("LoadState") != "loaded"
+    ):
+        return False
+    return True
+
+
+@contextmanager
+def lease(case: str) -> Iterator[None]:
+    """A dangling link cannot authorize starts once the controller dies."""
+    require_guest()
+    expect(
+        case
+        in {"normal", "unhealthy", "stale", "missing", "deadline", "interrupted", "calendar"}
+    )
+    permit = Path("/run") / (case + ".permit")
+    with tempfile.TemporaryDirectory(dir="/run") as tmp:
+        token = secrets.token_hex(16)
+        (Path(tmp) / token).touch()
+        fd = os.open(tmp, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            permit.symlink_to(f"/proc/{os.getpid()}/fd/{fd}/{token}")
+            try:
+                expect(permit.exists())
+                yield
+            finally:
+                permit.unlink()
+        finally:
+            os.close(fd)
+
+
+CAL = ROOT / "calendar"
+CalendarNames = ("fixture-calendar", "fixture-disabled")
+
+
+def schedule_files(policy: Calendar) -> dict[str, str]:
+    policy.validate()
+    dates = "".join(
+        time.strftime("OnCalendar=%Y-%m-%d %H:%M:%S UTC\n", time.gmtime(policy.window + offset))
+        for offset in (0, 3600)
+    )
+    guard = f"[Unit]\nConditionPathExists=|!{CAL}/fence\nConditionPathExists=|/run/{CAL.name}.permit\n"
+    result = {}
+    for name in policy.names:
+        result[name + ".timer"] = (
+            guard
+            + "[Timer]\nPersistent=true\nAccuracySec=100ms\n"
+            + dates
+            + f"Unit={name}.service\n"
+        )
+        result[name + ".service"] = (
+            guard
+            + f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -B {__file__} once {name}\n"
+        )
+    return result
+
+
+class CalendarGuest:
+    def __init__(self, policy: Calendar) -> None:
+        require_guest()
+        self.policy = policy
+
+    def matches(self, policy: Calendar) -> bool:
+        require_guest()
+        return self.policy == policy and all(
+            matches_unit(unit, body) for unit, body in schedule_files(policy).items()
+        )
+
+    def identity(self) -> str:
+        require_guest()
+        return str(CAL.stat().st_ino)
+
+    def daemon(self) -> Measurement:
+        require_guest()
+        unit = WRITERS[0]
+        pid = ctl("show", "-p", "MainPID", "--value", unit)
+        reported, digest = (ROOT / (unit + ".revision")).read_text().split()
+        before = (ROOT / unit).stat().st_size
+        time.sleep(0.6)
+        return Measurement(
+            hashlib.sha256(PAYLOAD.read_bytes()).hexdigest(),
+            digest,
+            pid == reported
+            and active(unit) == "active"
+            and (ROOT / unit).stat().st_size > before,
+        )
+
+    def running(self, name: str) -> bool:
+        status = active(name + ".timer")
+        expect(status in ("active", "inactive"))
+        return status == "active"
+
+    def writes(self, name: str) -> int:
+        require_guest()
+        return len((CAL / name).read_text().splitlines())
+
+    def idle(self, name: str) -> bool:
+        require_guest()
+        unit = name + ".service"
+        group = group_events(unit)
+        return active(unit) == "inactive" and (
+            not group.exists() or "populated 0" in group.read_text().splitlines()
+        )
+
+    def stop(self, name: str) -> None:
+        ctl("stop", name + ".timer")
+
+    def enable_previous(self, names: tuple[str, ...], attempt: str) -> None:
+        require_guest()
+        with (CAL / "authorized").open("x") as stream:
+            stream.write(attempt)
+        with lease(CAL.name):
+            for name in names:
+                ctl("start", name + ".timer")
+            for _ in range(60):
+                if all(self.writes(n) > 0 and self.idle(n) for n in names):
+                    break
+                time.sleep(0.25)
+            time.sleep(1)
+
+    def succeeded(self, name: str, attempt: str) -> bool:
+        require_guest()
+        unit = name + ".service"
+        return (
+            (CAL / name).read_text() == attempt + "\n"
+            and ctl("show", "-p", "Result", "--value", unit) == "success"
+            and ctl("show", "-p", "ExecMainStatus", "--value", unit) == "0"
+        )
+
+
+def calendar_case() -> None:
+    require_guest()
+    CAL.mkdir()
+    PAYLOAD.write_bytes(CURRENT)
+    install(CAL)
+    ctl("start", WRITERS[0])
+    policy = Calendar(CalendarNames, int(time.time()) + 35, REV, True)
+    for name in policy.names:
+        (CAL / name).touch()
+    for unit, body in schedule_files(policy).items():
+        (UNITS / unit).write_text(body)
+    ctl("daemon-reload")
+    timer = policy.names[0] + ".timer"
+    ctl("start", timer)
+    expect(ctl("show", "-p", "Persistent", "--value", timer) == "yes")
+    expect(ctl("show", "-p", "Type", "--value", policy.names[0] + ".service") == "oneshot")
+    reader = CalendarGuest(policy)
+    snap = pause(policy, reader, CAL, A)
+    expect(snap.running == policy.names[:1] and snap.counts == (0, 0))
+    expect(time.time() < policy.window)
+    time.sleep(max(0, policy.window + 2 - time.time()))
+    expect(time.time() > policy.window)
+    expect(all(reader.writes(n) == 0 for n in policy.names))
+    record(CAL, "window zero")
+    PAYLOAD.write_bytes(b"stale")
+    expect(
+        resume(snap, Authorization(snap.digest(), B, REV), reader, CAL) == "revision_mismatch"
+    )
+    expect(all(reader.writes(n) == 0 and not reader.running(n) for n in policy.names))
+    record(CAL, "stale zero")
+    PAYLOAD.write_bytes(CURRENT)
+    fresh = Authorization(snap.digest(), "c" * 32, REV)
+    expect(resume(snap, fresh, reader, CAL) == "verified")
+    expect(reader.running(policy.names[0]) and not reader.running(policy.names[1]))
+    expect((CAL / "fence" / "complete").is_dir())
+    record(CAL, "catchup one inactive zero")
+    ctl("stop", timer, WRITERS[0])
+
+
 class Guest:
     def __init__(self, state: Path) -> None:
         require_guest()
@@ -163,28 +356,7 @@ class Guest:
         if spec != SPEC:
             return False
         for unit, expected in fragments(self.state, spec).items():
-            path = UNITS / unit
-            if (
-                path.is_symlink()
-                or path.stat().st_uid != 0
-                or path.stat().st_mode & 0o022
-                or path.read_text() != expected
-            ):
-                return False
-            data = ctl(
-                "show",
-                "--all",
-                "-p",
-                "FragmentPath,DropInPaths,NeedDaemonReload,LoadState",
-                unit,
-            )
-            attrs = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
-            if (
-                attrs.get("FragmentPath") != str(path)
-                or attrs.get("DropInPaths") != ""
-                or attrs.get("NeedDaemonReload") != "no"
-                or attrs.get("LoadState") != "loaded"
-            ):
+            if not matches_unit(unit, expected):
                 return False
         return True
 
@@ -214,22 +386,20 @@ class Guest:
         require_guest()
         expect(order == SPEC.order())
         case = self.state.name
-        if case == "interrupted":
-            os.kill(os.getpid(), signal.SIGKILL)
-        permit = Path("/run") / (case + ".permit")
-        permit.touch(exist_ok=False)
-        try:
-            if case == "stale":
-                PAYLOAD.write_bytes(b"fixture release A")
-            start()
-            if case == "unhealthy":
-                ctl("stop", WRITERS[-1])
-            if case == "missing":
-                (ROOT / (WRITERS[-1] + ".revision")).unlink()
-            yield 0
-        finally:
-            permit.unlink()
-            ctl("stop", TIMER, *reversed(WRITERS))
+        with lease(case):
+            if case == "interrupted":
+                os.kill(os.getpid(), signal.SIGKILL)
+            try:
+                if case == "stale":
+                    PAYLOAD.write_bytes(b"fixture release A")
+                start()
+                if case == "unhealthy":
+                    ctl("stop", WRITERS[-1])
+                if case == "missing":
+                    (ROOT / (WRITERS[-1] + ".revision")).unlink()
+                yield 0
+            finally:
+                ctl("stop", TIMER, *reversed(WRITERS))
 
 
 def exercise(case: str, expected: str) -> None:
@@ -263,6 +433,18 @@ def main() -> None:
 
     if len(sys.argv) > 1:
         unit = sys.argv[1]
+        if unit == "once":
+            name = sys.argv[2]
+            expect(name in CalendarNames)
+            with (CAL / name).open("a") as output:
+                output.write(
+                    (CAL / "authorized").read_text() + "\n"
+                    if (CAL / "authorized").exists()
+                    else "unauthorized\n"
+                )
+                output.flush()
+                os.fsync(output.fileno())
+            return
         expect(unit in WRITERS)
         (ROOT / (unit + ".revision")).write_text(
             f"{os.getpid()} {hashlib.sha256(PAYLOAD.read_bytes()).hexdigest()}"
@@ -300,6 +482,11 @@ def main() -> None:
         expect(
             (ROOT / "deadline" / "receipt").read_text().endswith("stop_timeout\nincomplete\n")
         )
+        expect(not Path("/run/interrupted.permit").is_symlink())
+        expect(
+            [(CAL / name).read_text().splitlines() for name in CalendarNames]
+            == [["c" * 32], []]
+        )
         record(state, "PASS")
         print("ANSIBLER_VM PASS", flush=True)
         ctl("--no-block", "poweroff")
@@ -313,12 +500,17 @@ def main() -> None:
     exercise("missing", "unknown")
     exercise("unhealthy", "unhealthy")
     exercise("deadline", "incomplete")
+    calendar_case()
     child = os.fork()
     if child == 0:
         exercise("interrupted", "incomplete")
         raise RuntimeError
     expect(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL)
+    permit = Path("/run/interrupted.permit")
+    expect(permit.is_symlink() and not permit.exists())
+    ctl("start", *WRITERS, TIMER)
     stopped()
+    record(ROOT, "dead permit blocked")
     record(ROOT, "reboot")
     os.sync()
     ctl("--no-block", "reboot")
