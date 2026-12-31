@@ -103,3 +103,25 @@ or the current state of any service.
 
 The Python audit motivates these gaps. It does not authorize replacing an
 existing deploy script or changing a production installation.
+
+### Required A2b/A4 acceptance · effective revision
+
+A2a complete describes disposable worker teardown only. Before host support,
+A2b must establish the following evidence contract and A4 must enforce it
+through activation and recovery.
+
+* Plan distinguishes requested, installed, active and admitted targets.
+  A different current release is expected during an upgrade. Block mutation
+  on a requested/admitted mismatch or unresolved baseline evidence.
+* Apply requires independent readback of both installation and activation
+  matching the requested target plus passing declared health checks.
+  Missing, conflicting or stale evidence prevents success even on exit 0.
+* Status separates admission, staging, activation and verification. Report
+  incomplete for unfinished transitions and unknown for unavailable evidence.
+  Keep exact identifiers internal to receipts and verification. Consumer
+  entrypoints remain stable under current and previous.
+* Required synthetic regression in A2b, repeated with A4 activation: request
+  and admit B while A is active. Have a backend rebuild A and return 0 with
+  healthy A. Independent readback still identifies A. Assert nonzero apply,
+  preserved mismatch evidence and no verified completion. Repeat without
+  readback and require unknown. No external provider is needed.
