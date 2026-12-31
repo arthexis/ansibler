@@ -1,0 +1,348 @@
+#!/usr/bin/python
+"""A3a. Prepare an offline SQLite backup in a private cooperative store."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+from ansible.module_utils.basic import AnsibleModule  # type: ignore[import-untyped]
+
+DOCUMENTATION = """
+---
+module: sqlite_migrate
+short_description: Validate a forward chain and prepare a verified SQLite backup
+description:
+  - For one private cooperative laboratory store. Never executes migration SQL.
+version_added: "0.5.0"
+author: Ansibler contributors
+options:
+  store:
+    type: str
+    required: true
+    description: Canonical private directory containing migration.json.
+  manifest_sha256:
+    type: str
+    required: true
+    description: Trusted digest of the admitted manifest bytes.
+  attempt:
+    type: str
+    required: true
+    description: Admitted 32 digit lowercase hexadecimal attempt.
+  operation:
+    type: str
+    choices: [plan, backup]
+    default: plan
+    description: Check mode always plans.
+attributes:
+  check_mode:
+    support: full
+    description: Validate without creating a fence or backup.
+"""
+EXAMPLES = """
+- name: Inspect the admitted store
+  ansibler.lifecycle.sqlite_migrate:
+    store: /private/lab
+    manifest_sha256: "{{ admitted_manifest_digest }}"
+    attempt: "{{ admitted_attempt }}"
+    operation: plan
+"""
+RETURN = """
+state:
+  description: planned, backup_verified, blocked or incomplete.
+  type: str
+  returned: always
+"""
+
+
+def require(ok: bool) -> None:
+    if not ok:
+        raise ValueError
+
+
+def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def hex_id(value: object, length: int) -> None:
+    require(
+        isinstance(value, str)
+        and len(value) == length
+        and bool(re.fullmatch("[a-f0-9]+", value))
+    )
+
+
+def protected(path: Path, directory: bool = False) -> os.stat_result:
+    info = path.lstat()
+    require(info.st_uid == os.geteuid() and not info.st_mode & 0o022)
+    if directory:
+        require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077)
+    else:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    return info
+
+
+def file_bytes(path: Path, limit: int) -> bytes:
+    require(0 < protected(path).st_size <= limit)
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    require(0 < len(data) <= limit)
+    return data
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def version(value: object) -> int:
+    if type(value) is not int or not 0 <= value < 2**31:
+        raise ValueError
+    return value
+
+
+@dataclass(frozen=True)
+class Chain:
+    source: int
+    target: int
+    count: int
+
+
+def contract(root: Path, pin: str, attempt: str) -> Chain:
+    hex_id(pin, 64)
+    hex_id(attempt, 32)
+    raw = file_bytes(root / "migration.json", 65536)
+    require(digest(raw) == pin)
+    spec = json.loads(raw.decode("utf8"), object_pairs_hook=unique)
+    require(
+        isinstance(spec, dict)
+        and set(spec)
+        == {
+            "schema",
+            "attempt",
+            "database",
+            "destination",
+            "protocol",
+            "writers",
+            "source",
+            "target",
+            "migrations",
+        }
+    )
+    require(spec["schema"] == "sqlite-v1" and spec["attempt"] == attempt)
+    require(spec["database"] == "store.sqlite" and spec["destination"] == "backups")
+    require(spec["protocol"] == "directory-flock-v1")
+    writers = spec["writers"]
+    require(isinstance(writers, list) and 0 < len(writers) <= 32)
+    require(
+        all(
+            isinstance(w, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,62}\.(service|timer)", w)
+            for w in writers
+        )
+    )
+    require(len(set(writers)) == len(writers))
+    source = last = version(spec["source"])
+    migrations = spec["migrations"]
+    require(isinstance(migrations, list) and 0 < len(migrations) <= 64)
+    ids = set()
+    for entry in migrations:
+        require(isinstance(entry, dict) and set(entry) == {"id", "sha256", "source", "target"})
+        name = entry["id"]
+        require(
+            isinstance(name, str)
+            and re.fullmatch("[a-z][a-z0-9_-]{0,62}", name) is not None
+            and name not in ids
+        )
+        ids.add(name)
+        require(version(entry["source"]) == last and version(entry["target"]) > last)
+        last = entry["target"]
+        sql = file_bytes(root / (name + ".sql"), 1048576)
+        require(digest(sql) == entry["sha256"] and bool(sql.decode("utf8").strip()))
+    require(last == version(spec["target"]))
+    return Chain(source, last, len(ids))
+
+
+def identity(db: Path) -> tuple[int, ...]:
+    info = protected(db)
+    require(100 <= info.st_size <= 64 * 1024 * 1024)
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            Path(str(db) + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def header_check(db: Path) -> None:
+    # Never close an unrelated descriptor on the source while SQLite holds
+    # POSIX record locks. Closing one would release this process's locks.
+    with db.open("rb") as stream:
+        header = stream.read(20)
+    require(header.startswith(b"SQLite format 3\x00") and header[18:20] == b"\x01\x01")
+
+
+def connect(path: Path, mode: str) -> sqlite3.Connection:
+    return sqlite3.connect(
+        path.as_uri() + "?mode=" + mode, uri=True, timeout=0, isolation_level=None
+    )
+
+
+def verify(conn: sqlite3.Connection, source: int, deadline: float) -> None:
+    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+    conn.execute("PRAGMA trusted_schema=OFF")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("BEGIN")
+    require(conn.execute("PRAGMA user_version").fetchone() == (source,))
+    require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+    require(conn.execute("PRAGMA foreign_key_check").fetchone() is None)
+
+
+def sync(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path: Path, data: dict[str, object]) -> None:
+    with path.open("x", encoding="ascii") as out:
+        json.dump(data, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    sync(path.parent)
+
+
+@dataclass
+class Preparation:
+    changed: bool = False
+
+    def run(
+        self, store: str, manifest_sha256: str, attempt: str, operation: str, check: bool
+    ) -> dict[str, object]:
+        root = Path(store)
+        require(
+            os.geteuid() != 0
+            and str(root.resolve(strict=True)) == store
+            and operation in ("plan", "backup")
+        )
+        protected(root, True)
+        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(os.path.samestat(os.fstat(fd), protected(root, True)))
+            return self.prepare(
+                root, manifest_sha256, attempt, operation == "backup" and not check
+            )
+        finally:
+            os.close(fd)
+
+    def prepare(self, root: Path, pin: str, attempt: str, backup: bool) -> dict[str, object]:
+        chain = contract(root, pin, attempt)
+        db = root / "store.sqlite"
+        dest = root / "backups"
+        protected(dest, True)
+        fence = root / "cut"
+        target = dest / attempt
+        require(not os.path.lexists(fence) and not os.path.lexists(target))
+        original = identity(db)
+        header_check(db)
+        deadline = time.monotonic() + 30
+        with closing(connect(db, "ro")) as src:
+            verify(src, chain.source, deadline)
+            require(identity(db) == original)
+            result: dict[str, object] = dict(
+                changed=False,
+                state="planned",
+                source=chain.source,
+                target=chain.target,
+                count=chain.count,
+            )
+            if not backup:
+                return result
+            # Keep the read transaction open to prevent replacement by a SQLite
+            # commit. A separate connection reserves the sole writer slot.
+            with closing(connect(db, "rw")) as guard:
+                guard.execute("BEGIN IMMEDIATE")
+                require(identity(db) == original)
+                fence.mkdir(mode=0o700)
+                self.changed = True
+                sync(root)
+                admission: dict[str, object] = dict(
+                    attempt=attempt,
+                    manifest_sha256=pin,
+                    identity=original,
+                    source=chain.source,
+                    target=chain.target,
+                )
+                write(fence / "admission.json", admission)
+                target.mkdir(mode=0o700)
+                sync(dest)
+                copy = target / "backup.sqlite"
+                copy.touch(mode=0o600, exist_ok=False)
+
+                def progress(status: int, remaining: int, total: int) -> None:
+                    require(
+                        status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE)
+                        and time.monotonic() < deadline
+                    )
+
+                with closing(connect(copy, "rw")) as output:
+                    src.backup(output, pages=128, progress=progress, sleep=0)
+                sync(copy)
+                sync(target)
+                identity(copy)
+                header_check(copy)
+                with closing(connect(copy, "ro")) as saved:
+                    verify(saved, chain.source, deadline)
+                checksum = digest(file_bytes(copy, 64 * 1024 * 1024))
+                require(identity(db) == original and contract(root, pin, attempt) == chain)
+                write(
+                    fence / "receipt.json",
+                    {**admission, "backup_sha256": checksum, "state": "backup_verified"},
+                )
+                (fence / "acknowledged").mkdir(mode=0o700)
+                return {
+                    **result,
+                    "changed": True,
+                    "state": "backup_verified",
+                    "backup_sha256": checksum,
+                }
+
+
+def main() -> None:
+    module = AnsibleModule(
+        argument_spec=dict(
+            store=dict(type="str", required=True),
+            manifest_sha256=dict(type="str", required=True),
+            attempt=dict(type="str", required=True),
+            operation=dict(type="str", choices=["plan", "backup"], default="plan"),
+        ),
+        supports_check_mode=True,
+    )
+    job = Preparation()
+    try:
+        result = job.run(**module.params, check=module.check_mode)
+    except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError, OverflowError):
+        module.fail_json(
+            changed=job.changed,
+            state="incomplete" if job.changed else "blocked",
+            msg="SQLite preparation refused. Inspect protected state before retry.",
+        )
+        return
+    module.exit_json(**result)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,261 @@
+"""Private disposable stores. No system services or production inventory."""
+
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections.abc import Mapping
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from collection.plugins.modules.sqlite_migrate import Preparation
+
+ATTEMPT = "a" * 32
+MODULE = "ansibler.lifecycle.sqlite_migrate"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.store = self.root / "private"
+        self.store.mkdir(mode=0o700)
+        self.db = self.store / "store.sqlite"
+        self.dest = self.store / "backups"
+        self.dest.mkdir(mode=0o700)
+        self.guard = self.store / "cut"
+        self.sql = self.store / "next.sql"
+        self.sql.write_text("CREATE TABLE future(x INTEGER);")
+        self.manifest = self.store / "migration.json"
+        self.manifest.write_text(
+            json.dumps(
+                dict(
+                    schema="sqlite-v1",
+                    attempt=ATTEMPT,
+                    database=self.db.name,
+                    destination="backups",
+                    protocol="directory-flock-v1",
+                    writers=["demo.service", "demo.timer"],
+                    source=1,
+                    target=2,
+                    migrations=[
+                        dict(id="next", sha256=sha(self.sql.read_bytes()), source=1, target=2)
+                    ],
+                )
+            )
+        )
+        self.pin = sha(self.manifest.read_bytes())
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript(
+                "PRAGMA user_version=1; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(ref INTEGER REFERENCES p); INSERT INTO p VALUES (42);"
+            )
+        (self.dest / "custom").write_text("keep")
+        self.before = self.snapshot()
+
+    def snapshot(self) -> dict[str, tuple[bytes, int, int]]:
+        return {
+            p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns)
+            for p in self.store.rglob("*")
+            if p.is_file()
+        }
+
+    def backup(self) -> dict[str, object]:
+        return Preparation().run(str(self.store), self.pin, ATTEMPT, "backup", False)
+
+    def blocked(self) -> None:
+        with self.assertRaises((ValueError, OSError, sqlite3.Error)):
+            self.backup()
+        self.assertFalse(self.guard.exists())
+
+    def test_writer(self) -> None:
+        fd = os.open(self.store, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            self.blocked()
+        finally:
+            os.close(fd)
+        with closing(sqlite3.connect(self.db)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.blocked()
+        self.assertEqual(self.before, self.snapshot())
+
+    def test_wal_journal(self) -> None:
+        journal = self.store / "store.sqlite-journal"
+        journal.write_bytes(b"custody")
+        self.blocked()
+        self.assertEqual(journal.read_bytes(), b"custody")
+        journal.unlink()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("INSERT INTO p VALUES (43)")
+            db.commit()
+            self.blocked()
+        self.blocked()
+
+    def test_invalid_fk(self) -> None:
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO c VALUES (99)")
+            db.commit()
+        self.blocked()
+
+    def test_contract(self) -> None:
+        original = json.loads(self.manifest.read_bytes())
+        change: Mapping[str, object]
+        for change in (
+            {"source": True},
+            {"target": 3},
+            {"writers": []},
+            {"attempt": "b" * 32},
+            {"destination": "../other"},
+            {"migrations": original["migrations"] * 2},
+            {"extra": 1},
+        ):
+            self.manifest.write_text(json.dumps({**original, **change}))
+            self.pin = sha(self.manifest.read_bytes())
+            self.blocked()
+        self.manifest.write_text(json.dumps(original))
+        self.pin = sha(self.manifest.read_bytes())
+        self.sql.write_text("private-sentinel")
+        self.blocked()
+
+    def test_paths(self) -> None:
+        external = self.root / "outside"
+        self.db.rename(external)
+        self.db.symlink_to(external)
+        self.blocked()
+        self.db.unlink()
+        self.db.hardlink_to(external)
+        self.blocked()
+        self.db.unlink()
+        external.rename(self.db)
+        (self.dest / ATTEMPT).mkdir()
+        self.blocked()
+
+    def test_sync_interruption(self) -> None:
+        job = Preparation()
+        with patch("os.fsync", side_effect=OSError), self.assertRaises(OSError):
+            job.run(str(self.store), self.pin, ATTEMPT, "backup", False)
+        self.assertTrue(job.changed and self.guard.is_dir())
+        self.assertFalse((self.guard / "receipt.json").exists())
+        with self.assertRaises(ValueError):
+            self.backup()
+
+    def test_external_reservation(self) -> None:
+        from collection.plugins.modules.sqlite_migrate import write
+
+        def probe(path: Path, data: dict[str, object]) -> None:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    """
+import sqlite3, sys
+db=sqlite3.connect(sys.argv[1],timeout=0)
+try:
+    db.execute("BEGIN IMMEDIATE")
+except sqlite3.OperationalError as exc:
+    if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+        sys.exit(0)
+sys.exit(1)
+""",
+                    str(self.db),
+                ],
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0)
+            write(path, data)
+
+        with patch(
+            "collection.plugins.modules.sqlite_migrate.write", side_effect=probe
+        ) as calls:
+            self.assertEqual(self.backup()["state"], "backup_verified")
+            self.assertEqual(calls.call_count, 2)
+
+    def test_installed_play(self) -> None:
+        env = {
+            **os.environ,
+            "ANSIBLE_COLLECTIONS_PATH": str(self.root),
+            "ANSIBLE_LOCAL_TEMP": str(self.root / "tmp"),
+        }
+
+        def run(*args: str, code: int = 0) -> str:
+            result = subprocess.run(
+                args, cwd=self.root, env=env, text=True, capture_output=True, timeout=60
+            )
+            log = result.stdout + result.stderr
+            self.assertEqual(result.returncode, code, log)
+            self.assertNotIn("private-sentinel", log)
+            return log
+
+        run("ansible-galaxy", "collection", "build", str(Path("collection").resolve()))
+        run(
+            "ansible-galaxy",
+            "collection",
+            "install",
+            "./ansibler-lifecycle-0.5.0.tar.gz",
+            "--offline",
+            "-p",
+            str(self.root),
+        )
+        run("ansible-doc", "-j", MODULE)
+        play = self.root / "ansible/prepare.yml"
+        play.parent.mkdir()
+        play.write_text(f"""---
+- name: Offline preparation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Validate or prepare
+      {MODULE}:
+        store: '{self.store}'
+        manifest_sha256: '{self.pin}'
+        attempt: '{ATTEMPT}'
+        operation: backup
+      register: result
+    - name: Require exact state
+      ansible.builtin.assert:
+        that:
+          - result.state == ('planned' if ansible_check_mode else 'backup_verified')
+          - result.changed != ansible_check_mode
+""")
+        args = (
+            "ansible-playbook",
+            "-i",
+            "localhost,",
+            "-e",
+            "ansible_python_interpreter=" + sys.executable,
+            str(play),
+        )
+        run("ansibler", "check", str(play.parent), "--json")
+        run(*args, "--check")
+        self.assertEqual(self.snapshot(), self.before)
+        self.assertFalse(self.guard.exists())
+        self.sql.write_text("private-sentinel")
+        self.assertIn("blocked", run(*args, code=2))
+        self.sql.write_bytes(self.before["next.sql"][0])
+        run(*args)
+        self.assertEqual(self.snapshot()[self.db.name], self.before[self.db.name])
+        self.assertEqual(self.snapshot()["custom"], self.before["custom"])
+        copy = self.dest / ATTEMPT / "backup.sqlite"
+        receipt = json.loads((self.guard / "receipt.json").read_bytes())
+        self.assertEqual(receipt["backup_sha256"], sha(copy.read_bytes()))
+        self.assertEqual(receipt["manifest_sha256"], self.pin)
+        self.assertEqual(receipt["attempt"], ATTEMPT)
+        with closing(sqlite3.connect(copy)) as db:
+            self.assertEqual(db.execute("SELECT * FROM p").fetchall(), [(42,)])
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+        after = self.snapshot()
+        self.assertIn("blocked", run(*args, code=2))
+        self.assertEqual(after, self.snapshot())
