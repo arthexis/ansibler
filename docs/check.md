@@ -135,7 +135,7 @@ tree. Pass the absolute directory that contains ansible_collections.
 ansibler check ansible/ --lifecycle-root /opt/controller/collections --json
 ```
 
-Only ansibler.lifecycle.sqlite_migrate from the reviewed 0.6.0 package
+Only ansibler.lifecycle.sqlite_migrate from the reviewed 0.7.0 package
 is added. Without the option the builtin catalog stays unchanged and
 this action yields MOD001. An explicitly requested missing, altered,
 unsafe or incompatible installation blocks the scan with exit 2.

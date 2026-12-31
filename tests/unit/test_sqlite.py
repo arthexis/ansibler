@@ -421,6 +421,217 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"migrate",False)
             self.migrate()
         self.assertEqual(before, self.snapshot())
 
+    def ticket(
+        self, expected: str, restore: bool = False, phase: str = "pre_activation"
+    ) -> str:
+        data = dict(
+            operation="restore_backup" if restore else "recover_clone",
+            manifest_sha256=self.pin,
+            attempt=ATTEMPT,
+            revision="e" * 64,
+            device=self.db.stat().st_dev,
+            inode=self.db.stat().st_ino,
+            expected_sha256=expected,
+            version=3 if restore else 1,
+            phase=phase,
+            writes="none",
+            effects="none",
+            confirmed_receipt=sha((self.guard / "migration.json").read_bytes())
+            if restore
+            else None,
+        )
+        path = self.store / "recovery.json"
+        path.write_text(json.dumps(data))
+        return sha(path.read_bytes())
+
+    def recover(self, approval: str, restore: bool = False) -> str:
+        return str(
+            Preparation().run(
+                str(self.store),
+                self.pin,
+                ATTEMPT,
+                "restore_backup" if restore else "recover_clone",
+                False,
+                approval,
+            )["state"]
+        )
+
+    def test_wal_clone(self) -> None:
+        self.crash(True)
+
+    def test_hot_clone(self) -> None:
+        self.crash(False)
+
+    def crash(self, wal: bool) -> None:
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TABLE pads(v BLOB)")
+            db.executemany("INSERT INTO pads VALUES (zeroblob(4000))", [()] * 80)
+            db.commit()
+        self.upgrade()
+        expected = sha(self.db.read_bytes())
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sqlite3,sys,hashlib,signal,os
+db=sqlite3.connect(sys.argv[1])
+if sys.argv[2]=="True":
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("INSERT INTO p VALUES(99)")
+    db.commit()
+    print(hashlib.sha256(db.serialize()).hexdigest(),flush=True)
+db.execute("PRAGMA cache_size=3")
+db.execute("UPDATE pads SET v=randomblob(4000)")
+os.kill(os.getpid(),signal.SIGKILL)
+""",
+                str(self.db),
+                str(wal),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, -9)
+        if wal:
+            expected = proc.stdout.strip()
+            self.assertTrue((self.store / "store.sqlite-wal").exists())
+        else:
+            self.assertNotEqual(expected, sha(self.db.read_bytes()))
+            self.assertEqual(
+                (self.store / "store.sqlite-journal").read_bytes()[:8],
+                bytes.fromhex("d9d505f920a163d7"),
+            )
+        raw = {p.name: p.read_bytes() for p in self.store.glob("store.sqlite*")}
+        approval = self.ticket(expected)
+        self.assertEqual(self.recover(approval), "clone_verified")
+        for name, data in raw.items():
+            self.assertEqual(data, (self.store / name).read_bytes())
+            self.assertEqual(data, (self.guard / "recovery/raw" / name).read_bytes())
+        self.assertEqual(
+            sha((self.guard / "recovery/stage/store.sqlite").read_bytes()), expected
+        )
+        with self.assertRaises(ValueError):
+            self.recover(approval)
+
+    def test_no_restore_after_write(self) -> None:
+        self.upgrade()
+        self.migrate()
+        before = sha(self.db.read_bytes())
+        with self.assertRaises(ValueError):
+            self.recover(self.ticket(before, True, "activated"), True)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO p VALUES(88)")
+            db.commit()
+        after = sha(self.db.read_bytes())
+        for target in (before, after):
+            with self.assertRaises(ValueError):
+                self.recover(self.ticket(target, True), True)
+        self.assertEqual(sha(self.db.read_bytes()), after)
+
+    def test_custody_write_error(self) -> None:
+        self.upgrade()
+        self.migrate()
+        before = self.db.read_bytes()
+        token = self.ticket(sha(before), True)
+        with (
+            patch("os.fsync", side_effect=[None, None, OSError(errno.EIO, "sync")]),
+            self.assertRaises(OSError),
+        ):
+            self.recover(token, True)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertFalse((self.guard / "recovery/custody.json").exists())
+        with self.assertRaises(ValueError):
+            self.recover(token, True)
+
+    def test_kill_at_replacement(self) -> None:
+        self.upgrade()
+        self.migrate()
+        before = self.db.read_bytes()
+        token = self.ticket(sha(before), True)
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import os,sys,signal
+from collection.plugins.modules import sqlite_migrate as m
+replace=os.replace
+def stop(a,b):
+    replace(a,b)
+    os.kill(os.getpid(),signal.SIGKILL)
+m.os.replace=stop
+m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.argv[3])
+""",
+                str(self.store),
+                self.pin,
+                token,
+            ],
+            timeout=15,
+        )
+        self.assertEqual(child.returncode, -9)
+        work = self.guard / "recovery"
+        self.assertEqual((work / "raw/store.sqlite").read_bytes(), before)
+        self.assertTrue((work / "replace_pending.json").is_file())
+        self.assertFalse((work / "result.json").exists())
+        self.assertEqual(
+            self.db.read_bytes(), (self.dest / ATTEMPT / "backup.sqlite").read_bytes()
+        )
+        with self.assertRaises(ValueError):
+            self.recover(token, True)
+
+    def test_mismatched_image(self) -> None:
+        self.upgrade()
+        with self.assertRaises(ValueError):
+            self.recover(self.ticket("0" * 64))
+        self.assertTrue((self.guard / "recovery/custody.json").is_file())
+        self.assertFalse((self.guard / "recovery/result.json").exists())
+
+    def test_first_restore_after_old_atime(self) -> None:
+        self.upgrade()
+        self.migrate()
+        original = self.db.read_bytes()
+        approval = self.ticket(sha(original), True)
+        os.utime(self.db, ns=(1_000_000_000, self.db.stat().st_mtime_ns))
+        before = self.db.stat()
+        self.assertEqual(self.recover(approval, True), "restored_fenced")
+        work = self.guard / "recovery"
+        self.assertEqual((work / "raw/store.sqlite").read_bytes(), original)
+        info = json.loads((work / "custody.json").read_bytes())["files"]["store.sqlite"]
+        self.assertNotIn("atime", info)
+        self.assertEqual(
+            info,
+            dict(
+                device=before.st_dev,
+                inode=before.st_ino,
+                uid=before.st_uid,
+                gid=before.st_gid,
+                mode=before.st_mode,
+                nlink=before.st_nlink,
+                size=len(original),
+                mtime=before.st_mtime_ns,
+                ctime=before.st_ctime_ns,
+                sha256=sha(original),
+            ),
+        )
+
+    def test_restore_ack_failure(self) -> None:
+        self.upgrade()
+        self.migrate()
+        token = self.ticket(sha(self.db.read_bytes()), True)
+        real = os.fsync
+
+        def fault(fd: int) -> None:
+            if (self.guard / "recovery/ack").exists():
+                raise OSError(errno.EIO, "sync")
+            real(fd)
+
+        with patch("os.fsync", side_effect=fault), self.assertRaises(OSError):
+            self.recover(token, True)
+        self.assertTrue((self.guard / "recovery/ack").exists())
+        with self.assertRaises(ValueError):
+            self.recover(token, True)
+
     def test_installed_play(self) -> None:
         self.play(False)
 
@@ -450,12 +661,30 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"migrate",False)
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-lifecycle-0.6.0.tar.gz",
+            "./ansibler-lifecycle-0.7.0.tar.gz",
             "--offline",
             "-p",
             str(self.root),
         )
-        run("ansible-doc", "-j", MODULE)
+        import textwrap
+
+        published = subprocess.run(
+            ["ansible-doc", "-j", MODULE],
+            env=env,
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=45,
+        )
+        example = json.loads(published.stdout)[MODULE]["examples"]
+        self.assertTrue(example.strip())
+        wrapper = self.root / "examples.yml"
+        wrapper.write_text(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+            + textwrap.indent(example, "    ")
+        )
+        run("ansible-playbook", "-i", "localhost,", "--syntax-check", str(wrapper))
         play = self.root / "ansible/prepare.yml"
         play.parent.mkdir()
         play.write_text(f"""---
@@ -516,6 +745,33 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"migrate",False)
                 )
                 self.assertEqual(db.execute("SELECT * FROM p").fetchall(), [(42,)])
             self.assertIn("blocked", run(*args, code=2))
+            approval = self.ticket(receipt["final_sha256"], True)
+            play.write_text(
+                play.read_text()
+                .replace(
+                    "operation: migrate",
+                    f"operation: restore_backup\n        recovery_sha256: '{approval}'",
+                )
+                .replace("migrated_fenced", "restored_fenced")
+                .replace("'planned'", "'recovery_planned'")
+            )
+            run(
+                "ansibler",
+                "check",
+                str(play.parent),
+                "--json",
+                "--lifecycle-root",
+                str(self.root),
+            )
+            run(*args, "--check")
+            self.assertFalse((self.guard / "recovery").exists())
+            run(*args)
+            self.assertEqual(sha(self.db.read_bytes()), receipt["backup_sha256"])
+            self.assertEqual(
+                sha((self.guard / "recovery/raw/store.sqlite").read_bytes()),
+                receipt["final_sha256"],
+            )
+            self.assertIn("blocked", run(*args, code=2))
             return
         check = ("ansibler", "check", str(play.parent), "--json")
         approved = (*check, "--lifecycle-root", str(self.root))
@@ -546,7 +802,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"migrate",False)
         manifest = package / "MANIFEST.json"
         for path, data in (
             (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
-            (manifest, manifest.read_text().replace("0.6.0", "0.5.1")),
+            (manifest, manifest.read_text().replace("0.7.0", "0.5.1")),
         ):
             old = path.read_bytes()
             try:
