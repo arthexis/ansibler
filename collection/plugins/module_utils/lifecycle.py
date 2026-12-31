@@ -46,13 +46,16 @@ class Topology:
         return tuple(n + ".service" for n in ordered) + tuple(n + ".timer" for n in timers)
 
 
-class Reader(Protocol):
+class StopReader(Protocol):
     def policy_matches(self, spec: Topology) -> bool: ...
-    def read(self) -> Measurement: ...
     def identity(self) -> str: ...
     def stop(self, unit: str) -> None: ...
     def inactive_empty(self, unit: str) -> bool: ...
     def counter(self, writer: str) -> int: ...
+
+
+class Reader(StopReader, Protocol):
+    def read(self) -> Measurement: ...
     def restart(self, order: tuple[str, ...], attempt: str) -> AbstractContextManager[int]: ...
 
 
@@ -100,7 +103,7 @@ def _record(fence: Path, event: str) -> None:
     _sync(fence)
 
 
-def _quiet(plan: Plan, reader: Reader) -> tuple[int, ...]:
+def _quiet(plan: Plan, reader: StopReader) -> tuple[int, ...]:
     require(reader.policy_matches(plan.spec) and reader.identity() == plan.store)
     for unit in plan.spec.order():
         require(reader.inactive_empty(unit))

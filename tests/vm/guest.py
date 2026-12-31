@@ -1,14 +1,18 @@
 """Trusted fixture for a throwaway QEMU guest. Never run on a controller."""
 
+import errno
+import fcntl
 import hashlib
+import json
 import os
 import secrets
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from ansibler.local import Measurement
@@ -21,7 +25,9 @@ from collection.plugins.module_utils.lifecycle import (
     rehearse,
 )
 from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
+from collection.plugins.module_utils.sqlite_cut import Cut, seal
 from collection.plugins.module_utils.unit_policy import UnitPolicy
+from collection.plugins.modules import sqlite_migrate as sql
 
 ROOT = Path("/var/lib/ansibler-test")
 UNITS = Path("/etc/systemd/system")
@@ -83,7 +89,7 @@ def active(unit: str) -> str:
 
 
 def condition(state: Path) -> str:
-    return f"[Unit]\nConditionPathExists=|!{state}/fence\nConditionPathExists=|/run/{state.name}.permit\n"
+    return f"[Unit]\nConditionPathExists=|!{state}/fence\nConditionPathExists=|/run/{state.name}.permit/%n\n"
 
 
 def fragments(state: Path, spec: Topology) -> dict[str, str]:
@@ -183,12 +189,21 @@ def matches_unit(unit: str, expected: str) -> bool:
 
 
 @contextmanager
-def lease(case: str, attempt: str) -> Iterator[None]:
+def lease(case: str, attempt: str, selected: tuple[str, ...] = ()) -> Iterator[None]:
     """A dangling link cannot authorize starts once the controller dies."""
     require_guest()
     expect(
         case
-        in {"normal", "unhealthy", "stale", "missing", "deadline", "interrupted", "calendar"}
+        in {
+            *SQL_CASES,
+            "normal",
+            "unhealthy",
+            "stale",
+            "missing",
+            "deadline",
+            "interrupted",
+            "calendar",
+        }
     )
     fence = ROOT / case / "fence"
     event = "authorized" if case == CAL.name else "restart"
@@ -204,7 +219,16 @@ def lease(case: str, attempt: str) -> Iterator[None]:
     permit = Path("/run") / (case + ".permit")
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         token = secrets.token_hex(16)
-        (Path(tmp) / token).touch()
+        grants = Path(tmp) / token
+        grants.mkdir()
+        if case in SQL_CASES:
+            admitted = (fence / "receipt").read_text().splitlines()[0]
+            expect(bool(selected) and admitted.endswith(" " + ",".join(selected)))
+        elif case != "calendar":
+            selected = SPEC.order()
+        for unit in selected:
+            expect(Path(unit).name == unit and unit.endswith((".service", ".timer")))
+            (grants / unit).touch()
         fd = os.open(tmp, os.O_DIRECTORY | os.O_RDONLY)
         try:
             permit.symlink_to(f"/proc/{os.getpid()}/fd/{fd}/{token}")
@@ -297,7 +321,11 @@ class CalendarGuest:
 
     def enable_previous(self, names: tuple[str, ...], attempt: str) -> None:
         require_guest()
-        with lease(CAL.name, attempt):
+        with lease(
+            CAL.name,
+            attempt,
+            tuple(n + suffix for n in names for suffix in (".service", ".timer")),
+        ):
             with (CAL / "authorized").open("x") as stream:
                 stream.write(attempt)
                 stream.flush()
@@ -418,7 +446,18 @@ def calendar_case() -> None:
     ctl("stop", timer, WRITERS[0])
 
 
-class Guest:
+class Stoppable:
+    def stop(self, unit: str) -> None:
+        ctl("stop", unit)
+
+    def inactive_empty(self, unit: str) -> bool:
+        group = group_events(unit)
+        return active(unit) == "inactive" and (
+            not group.exists() or "populated 0" in group.read_text().splitlines()
+        )
+
+
+class Guest(Stoppable):
     def __init__(self, state: Path) -> None:
         require_guest()
         self.state = state
@@ -443,15 +482,6 @@ class Guest:
     def counter(self, writer: str) -> int:
         require_guest()
         return (ROOT / (writer + ".service")).stat().st_size
-
-    def stop(self, unit: str) -> None:
-        ctl("stop", unit)
-
-    def inactive_empty(self, unit: str) -> bool:
-        group = group_events(unit)
-        return active(unit) == "inactive" and (
-            not group.exists() or "populated 0" in group.read_text().splitlines()
-        )
 
     @contextmanager
     def restart(self, order: tuple[str, ...], attempt: str) -> Iterator[int]:
@@ -499,12 +529,383 @@ def exercise(case: str, expected: str) -> None:
     record(state, result)
 
 
+SQL_CASES = ("dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
+OWNER = 65534
+
+
+def sqlite_units(state: Path, spec: Topology) -> dict[str, str]:
+    guard = condition(state)
+    store = state / "store"
+    service = spec.writers[0] + ".service"
+    units = {
+        service: guard
+        + f"[Service]\nUser={OWNER}\nGroup={OWNER}\nReadWritePaths={store}\nExecStart=/usr/bin/python3 -B {__file__} sql {state.name}\n"
+    }
+    for timer, target in spec.timers:
+        units[timer + ".timer"] = (
+            guard
+            + f"[Timer]\nPersistent=false\nOnActiveSec=1s\nAccuracySec=100ms\nUnit={target}.service\n"
+        )
+    return units
+
+
+def writer(case: str) -> None:
+    require_guest()
+    expect(case in SQL_CASES and os.geteuid() == OWNER)
+    store = ROOT / case / "store"
+    fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    db = store / sql.DB
+    (store / "running").write_text(f"{os.getpid()} {sql.digest(PAYLOAD.read_bytes())}")
+    if os.path.lexists(store / "cut"):
+        with closing(sql.connect(db, "ro")) as conn:
+            sql.verify(conn, 3, time.monotonic() + 20)
+            expect(conn.execute("SELECT * FROM events").fetchall() == [(42,)])
+        (store / "probed").touch()
+    elif case == "dbwal":
+        # Keep an uncommitted transaction open when systemd terminates us.
+        live = sql.connect(db, "rw")
+        expect(live.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",))
+        live.execute("INSERT INTO events VALUES (42)")
+        (store / "committed").write_text(sql.digest(live.serialize()))
+        live.execute("BEGIN IMMEDIATE")
+        live.execute("INSERT INTO events VALUES (43)")
+        (store / "written").write_bytes(b"x")
+    else:
+        with closing(sql.connect(db, "rw")) as conn:
+            conn.execute("INSERT INTO events VALUES (42)")
+        with (store / "written").open("ab") as stream:
+            stream.write(b"x")
+    while True:
+        signal.pause()
+
+
+def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
+    require_guest()
+    expect(state in tuple(ROOT / c for c in SQL_CASES))
+    pid = os.fork()
+    if pid:
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    try:
+        os.setgroups([])
+        os.setgid(OWNER)
+        os.setuid(OWNER)
+        store = state / "store"
+        db = store / sql.DB
+        if action == "seed":
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("CREATE TABLE events(id INTEGER)")
+                conn.execute("PRAGMA user_version=1")
+        elif action == "confirm":
+            chain = sql.contract(store, pin, A)
+            fence = store / "cut"
+            receipt = fence / "migration.json"
+            if sql.digest(receipt.read_bytes()) != approval:
+                os._exit(2)
+            expected = sql.digest(db.read_bytes())
+            backup, checksum = sql.verified_restore(store, chain, pin, A, expected)
+            sql.identity(db)
+            sql.inspect_image(db, chain.target, expected, chain, A, pin)
+            sql.inspect_image(backup, chain.source, checksum, chain, A, pin)
+        elif action == "restore":
+            outcome = sql.Preparation().run(
+                str(store), pin, A, "restore_backup", False, approval
+            )
+            expect(outcome["state"] == "restored_fenced")
+            with closing(sql.connect(db, "ro")) as conn:
+                sql.verify(conn, 1, time.monotonic() + 20)
+                expect(conn.execute("SELECT * FROM events").fetchall() == [(42,)])
+                expect(
+                    conn.execute(
+                        "SELECT name FROM sqlite_schema WHERE name='ansibler_history'"
+                    ).fetchall()
+                    == []
+                )
+        elif action == "recover":
+            result = sql.Preparation().run(str(store), pin, A, "recover_clone", False, approval)
+            expect(result["state"] == "clone_verified")
+            candidate = store / "cut/recovery/stage/store.sqlite"
+            with closing(sql.connect(candidate, "ro&immutable=1")) as conn:
+                expect(conn.execute("SELECT * FROM events").fetchall() == [(42,)])
+        else:
+            expect(action == "migrate")
+            # Force dirty pages onto disk before killing this tiny transaction.
+            # Only the disposable child changes its own connection cache.
+            original_connect = sql.connect
+
+            def limited(path: Path, mode: str) -> sqlite3.Connection:
+                conn = original_connect(path, mode)
+                if state.name == "dbkill" and path == db and mode == "rw":
+                    conn.execute("PRAGMA cache_size=1")
+                return conn
+
+            sql.connect = limited
+            original = sql.write
+
+            def interrupt(path: Path, data: dict[str, object]) -> None:
+                original(path, data)
+                if state.name == "dbkill" and path.name == "commit_pending.json":
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+            sql.write = interrupt
+            real_sync = os.fsync
+
+            def fault(fd: int) -> None:
+                if state.name == "dbeio" and (store / "cut/migration_ack").exists():
+                    raise OSError(errno.EIO, "fixture")
+                real_sync(fd)
+
+            setattr(os, "fsync", fault)
+            try:
+                outcome = sql.Preparation().run(str(store), pin, A, "migrate", False)
+            except OSError as error:
+                if error.errno == errno.EIO and (store / "cut/migration_ack").exists():
+                    os._exit(23)
+                raise
+            expect(outcome["state"] == "migrated_fenced")
+        os._exit(0)
+    except BaseException:
+        import traceback
+
+        traceback.print_exc()
+        os._exit(1)
+
+
+class Database(Stoppable):
+    def __init__(self, state: Path) -> None:
+        require_guest()
+        self.state = state
+        expect(state in tuple(ROOT / c for c in SQL_CASES))
+        name = state.name
+        self.spec = Topology(((name, ()),), ((name, name), (name + "-idle", name)), (name,))
+        self.store = state / "store"
+        self.db = self.store / sql.DB
+        self.pin = ""
+        self.success = False
+
+    def active(self, unit: str) -> bool:
+        status = active(unit)
+        expect(status in ("inactive", "active"))
+        return status == "active"
+
+    def identity(self) -> str:
+        require_guest()
+        info = self.db.stat()
+        return f"{info.st_dev}-{info.st_ino}-{self.pin}"
+
+    def counter(self, writer: str) -> int:
+        require_guest()
+        return (self.store / "written").stat().st_size
+
+    def policy_matches(self, spec: Topology) -> bool:
+        require_guest()
+        return spec == self.spec and all(
+            matches_unit(k, v) for k, v in sqlite_units(self.state, spec).items()
+        )
+
+    def confirm(self, cut: Cut, receipt: str) -> bool:
+        require_guest()
+        return (
+            self.success
+            and cut.attempt == A
+            and cut.plan.requested == sql.digest(PAYLOAD.read_bytes())
+            and sql_child(self.state, "confirm", self.pin, receipt) == 0
+        )
+
+
+def await_file(path: Path) -> None:
+    require_guest()
+    for _ in range(120):
+        if path.exists():
+            return
+        time.sleep(0.2)
+    raise TimeoutError
+
+
+def recover_case(reader: Database, baseline: str, receipt: str | None = None) -> None:
+    require_guest()
+    store, state = reader.store, reader.state
+    info = reader.db.stat()
+    ticket = dict(
+        operation="restore_backup" if receipt else "recover_clone",
+        manifest_sha256=reader.pin,
+        attempt=A,
+        revision=REV,
+        device=info.st_dev,
+        inode=info.st_ino,
+        expected_sha256=baseline,
+        version=3 if receipt else 1,
+        phase="pre_activation",
+        writes="none",
+        effects="none",
+        confirmed_receipt=receipt,
+    )
+    raw = json.dumps(ticket).encode()
+    ticket_path = store / "recovery.json"
+    ticket_path.write_bytes(raw)
+    os.chown(ticket_path, OWNER, OWNER)
+    expect(
+        sql_child(state, "restore" if receipt else "recover", reader.pin, sql.digest(raw)) == 0
+    )
+
+
+def sql_case(case: str) -> None:
+    require_guest()
+    reader = Database(ROOT / case)
+    store = reader.store
+    state = reader.state
+    PAYLOAD.write_bytes(CURRENT)
+    state.mkdir(mode=0o755)
+    store.mkdir(mode=0o700)
+    (store / "backups").mkdir(mode=0o700)
+    for path in (store, store / "backups"):
+        os.chown(path, OWNER, OWNER)
+    expect(sql_child(state, "seed", "") == 0)
+    for name, body in sqlite_units(state, reader.spec).items():
+        (UNITS / name).write_text(body)
+    ctl("daemon-reload")
+    service, timer, idle = reader.spec.order()
+    ctl("start", timer)
+    await_file(store / "written")
+    baseline = sql.digest(reader.db.read_bytes())
+    committed = (store / "committed").read_text() if case == "dbwal" else baseline
+    statement = b"CREATE TABLE extra(id INTEGER);"
+    second = b"CREATE TABLE detail(k INTEGER);"
+    manifest = dict(
+        schema="sqlite-v2",
+        revision=REV,
+        attempt=A,
+        database=sql.DB,
+        destination="backups",
+        protocol="directory-flock-v1",
+        writers=list(reader.spec.order()),
+        source=1,
+        target=3,
+        source_sha256=committed,
+        migrations=[
+            dict(id="extra", source=1, target=2, sha256=sql.digest(statement)),
+            dict(id="detail", source=2, target=3, sha256=sql.digest(second)),
+        ],
+    )
+    payload = json.dumps(manifest).encode()
+    reader.pin = sql.digest(payload)
+    for name, data in (
+        ("migration.json", payload),
+        ("extra.sql", statement),
+        ("detail.sql", second),
+    ):
+        (store / name).write_bytes(data)
+        os.chown(store / name, OWNER, OWNER)
+    pid, observed = (store / "running").read_text().split()
+    expect(pid == ctl("show", "-p", "MainPID", "--value", service))
+    plan = Plan(
+        reader.spec, REV, REV, sql.digest(PAYLOAD.read_bytes()), observed, reader.identity()
+    )
+    cut = seal(state, plan, reader, A)
+    expect(cut.running == (service, timer))
+    ctl("start", service, timer, idle)
+    cut.check(reader)
+    expect(sql.digest(reader.db.read_bytes()) == baseline)
+    if case == "dbwal":
+        expect((store / "store.sqlite-wal").stat().st_size > 32)
+        recover_case(reader, committed)
+        cut.check(reader)
+        expect(
+            (store / "cut/recovery/raw/store.sqlite-wal").read_bytes()
+            == (store / "store.sqlite-wal").read_bytes()
+        )
+        record(state, "WAL committed row only clone verified")
+        sql_blocked(case)
+        return
+    result = sql_child(state, "migrate", reader.pin)
+    # Migration changes the database. The quiescence witness is the writer
+    # count, independent of legitimate DDL and recovery.
+    cut.check(reader)
+    if case == "dbkill":
+        expect(result == -signal.SIGKILL and (store / "store.sqlite-journal").exists())
+        expect(
+            (store / "store.sqlite-journal").read_bytes()[:8]
+            == bytes.fromhex("d9d505f920a163d7")
+        )
+        expect(sql.digest(reader.db.read_bytes()) != baseline)
+        recover_case(reader, baseline)
+        expect((store / "cut/recovery/raw/store.sqlite-journal").exists())
+        record(state, "killed clone verified")
+    elif case == "dbrestore":
+        expect(result == 0)
+        checksum = sql.digest((store / "cut/migration.json").read_bytes())
+        expect(sql_child(state, "confirm", reader.pin, checksum) == 0)
+        final = sql.digest(reader.db.read_bytes())
+        recover_case(reader, final, checksum)
+        expect(sql.digest((store / "cut/recovery/raw/store.sqlite").read_bytes()) == final)
+        expect(reader.db.read_bytes() == (store / "backups" / A / "backup.sqlite").read_bytes())
+        expect((store / "cut/recovery/ack").is_dir())
+        try:
+            cut.check(reader)
+        except Refused:
+            record(state, "verified restore old inode authorization denied")
+        else:
+            raise RuntimeError
+        sql_blocked(case)
+        return
+    elif case == "dbeio":
+        expect(result == 23 and (store / "cut/migration_ack").exists())
+        record(state, "visible ack EIO")
+    else:
+        expect(result == 0)
+        reader.success = True
+    receipt = store / "cut/migration.json"
+    actual = sql.digest(receipt.read_bytes()) if receipt.exists() else "0" * 64
+    try:
+        cut.permit_probe(reader, B, "0" * 64 if reader.success else actual)
+    except Refused:
+        expect(not (state / "fence/consumed").exists())
+    else:
+        raise RuntimeError
+    if reader.success:
+        previous = cut.permit_probe(reader, B, actual)
+        before = sql.digest(reader.db.read_bytes())
+        with lease(case, B, previous):
+            ctl("start", *previous)
+            await_file(store / "probed")
+            pid, observed = (store / "running").read_text().split()
+            expect(pid == ctl("show", "-p", "MainPID", "--value", service) and observed == REV)
+            expect(reader.active(service) and reader.active(timer) and not reader.active(idle))
+            ctl("start", idle)
+            expect(ctl("show", "-p", "ConditionResult", "--value", idle) == "no")
+            expect(
+                reader.inactive_empty(idle) and reader.active(service) and reader.active(timer)
+            )
+            record(state, "unselected start denied during probe")
+            ctl("stop", timer, service)
+        expect(before == sql.digest(reader.db.read_bytes()))
+        record(state, "verified read-only probe inactive timer preserved")
+    else:
+        cut.check(reader)
+        expect(not (store / "probed").exists())
+    sql_blocked(case)
+
+
+def sql_blocked(case: str) -> None:
+    require_guest()
+    reader = Database(ROOT / case)
+    expect((reader.state / "fence").is_dir() and (reader.store / "cut").is_dir())
+    before = sql.digest(reader.db.read_bytes())
+    ctl("start", *reader.spec.order())
+    expect(all(reader.inactive_empty(unit) for unit in reader.spec.order()))
+    expect(before == sql.digest(reader.db.read_bytes()))
+    record(reader.state, "restart denied")
+
+
 def main() -> None:
     require_guest()
     import sys
 
     if len(sys.argv) > 1:
         unit = sys.argv[1]
+        if unit == "sql":
+            writer(sys.argv[2])
+            return
         if unit == "once":
             name = sys.argv[2]
             expect(name in CALENDAR_NAMES)
@@ -534,6 +935,8 @@ def main() -> None:
                 counter.write(b"x")
                 time.sleep(0.1)
     if ROOT.exists():
+        for case in SQL_CASES:
+            sql_blocked(case)
         state = ROOT / "interrupted"
         expect((state / "fence" / ("issued-" + A)).is_dir())
         receipt = (state / "fence" / "receipt").read_text()
@@ -583,6 +986,8 @@ def main() -> None:
     exercise("unhealthy", "unhealthy")
     exercise("deadline", "incomplete")
     calendar_case()
+    for case in SQL_CASES:
+        sql_case(case)
     child = os.fork()
     if child == 0:
         exercise("interrupted", "incomplete")

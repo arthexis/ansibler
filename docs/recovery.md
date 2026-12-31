@@ -6,7 +6,7 @@ directory-flock-v1 and refuse any cut. Require protected paths, local
 durable storage, one database, the original sqlite-v2 package and a
 trusted controller with independent records. Do not operate on live
 services, untrusted SQLite files or concurrent same-UID changes. No
-systemd service is stopped or started here. A3b3 must verify that boundary.
+systemd service is stopped or started here. See [the A3b3 guest experiment](systemd-lab.md) for the separate service boundary.
 Neither operation removes the cut or executes forward or inverse SQL.
 
 ## Admission

@@ -15,8 +15,6 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ansible.module_utils.basic import AnsibleModule  # type: ignore[import-untyped]
-
 DOCUMENTATION = """
 ---
 module: sqlite_migrate
@@ -769,6 +767,8 @@ def reconcile(
 
 
 def main() -> None:
+    from ansible.module_utils.basic import AnsibleModule  # type: ignore[import-untyped]
+
     module = AnsibleModule(
         argument_spec=dict(
             recovery_sha256=dict(type="str"),

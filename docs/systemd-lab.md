@@ -176,3 +176,70 @@ expressions and unit conditions are checked as file bytes and exercised
 in the guest. Their complete effective semantics are not decoded.
 The fixture supplies the trusted package. Authenticating arbitrary
 packages and enforcing a complete systemd sandbox remain future work.
+
+## A3b3 · SQLite under systemd in collection 0.8.0
+
+The disposable guest is the only systemd adapter. The controller owns a
+persistent outer fence. A separate unprivileged process runs the same
+Preparation entry point as sqlite_migrate, including its private inner cut.
+No Ansible transport is installed in the guest. CI independently installs
+the offline collection and runs the playbooks through Ansible.
+
+1. Generate units and the manifest writer list from one topology. A real
+   timer launches a worker that holds the shared directory lock and commits
+   a row. Its peer timer stays inactive. Compare MainPID and the revision
+   observed by the process with the installed synthetic artifact.
+2. Seal the attempt, plan including store device, inode and manifest pin,
+   and observed running units before stopping timers and service in reverse
+   order. Check loaded policy, inactive states, cgroups and stationary
+   writer count. Attempt a systemd start under the fence and verify that
+   it failed to dispatch before taking the SQLite reservation.
+3. Keep both cuts. On success, refuse a stale receipt first. A fresh
+   controller authorization for a read-only probe additionally requires
+   the live successful operation result and independent readback of the
+   exact receipt, database, revision, history, schema, backup, integrity,
+   foreign keys and versions. Consume authorization before creating the
+   process-bound permit. Start only the previous set. The worker sees
+   the SQLite cut, opens read-only and checks the original row. Verify
+   unchanged database bytes and stop the probe. Never release admission.
+4. In separate experiments kill the migration child before commit and
+   force a one-page cache in the kill case, require a hot journal header
+   and dirty database pages, and preserve the journal in raw custody while verifying a recovered clone
+   against the known baseline. Inject EIO with an already visible migration
+   acknowledgement after commit. Neither outcome permits a probe. Preserve
+   both cuts and evidence without retrying DDL. Explicitly attempt starts
+   again after reboot and check inactivity and unchanged database bytes.
+
+The controller and its observation callbacks are trusted. The new helper
+has no provider callback loader, production adapter or automatic restart.
+The guest does not exercise power loss, a live writer release, or replacing
+a production database. Additional offline cases are described in [recovery](recovery.md). A failed
+or uncertain result always requires independent offline reconciliation.
+
+
+### Unit selection and recovery boundaries
+
+The process-bound lease points to a private directory. Each systemd unit
+requires its own marker via the %n specifier. For the SQLite probe the
+controller checks the exact selected tuple against the durable admission
+and creates markers only for those units. With the authorized service and
+timer still running, the guest explicitly starts the initially inactive
+timer and requires ConditionResult=no, an inactive unit and empty cgroup.
+Calendar leases grant the selected timers and their paired oneshots only.
+
+Two more guest cases use the same timer-driven writer and retained fence.
+
+* WAL mode records a trusted fixture digest after committing row 42. The
+  writer holds an uncommitted row 43 when systemd stops it. Recover only
+  a clone, compare the raw WAL with the preserved original, and require
+  exactly row 42 in the verified clone. No original WAL is checkpointed.
+* In a fresh pre-activation case, confirm the successful migration and
+  independently check its receipt before authorizing restore. Verify the
+  captured replacement source, exact backup bytes, original version and
+  row, absence of migration history and the durable recovery acknowledgement.
+  The old inode-bound authorization must fail after replacement.
+
+Both cases test denied starts before and after reboot. A3b3 never grants
+writer admission or changes the active release. A4 must separately prove
+compatible code and database identity, health and authority to open
+admission. A read-only probe is the only permitted restart in this cut.

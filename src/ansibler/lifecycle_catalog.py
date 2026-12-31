@@ -11,9 +11,9 @@ from typing import Any
 from ruamel.yaml import YAML
 
 FQCN = "ansibler.lifecycle.sqlite_migrate"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 # Sorted Galaxy manifests, including every reviewed file digest.
-RELEASE = "2989be2de2f9549202c73728decfd0af63d01cfc051eb9242a242533e481ae04"
+RELEASE = "1ce6972e5fd00c8da18b5678301570593bf9d2855bcf07c0539a822077122229"
 MODULE = "plugins/modules/sqlite_migrate.py"
 
 
