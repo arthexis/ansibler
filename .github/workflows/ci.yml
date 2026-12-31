@@ -39,6 +39,8 @@ jobs:
         run: |
           ansibler check ansible/ --json
           ansibler check tests/fixtures/deployment --json
+      - name: Measure synthetic graph and installed scanner
+        run: python tests/integration/baseline.py
       - name: Verify playbook and fixed point
         run: |
           ansible-playbook -i localhost, --syntax-check ansible/install.yml

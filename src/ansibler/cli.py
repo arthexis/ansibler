@@ -10,24 +10,27 @@ from pathlib import Path
 from time import monotonic
 
 from .check import check
-from .scaffold import TEMPLATE, scaffold
+from .scaffold import CONSUMER, TEMPLATE, scaffold
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["deploy"]:
+        print("Deployment operations unsupported in this static release", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="ansibler", allow_abbrev=False)
     parser.add_argument(
         "--version", action="version", version=f"ansibler {version('ansibler')}"
     )
     operations = parser.add_subparsers(required=True, dest="operation")
-    init = operations.add_parser(
-        "init", help="plan the v1 install scaffold", allow_abbrev=False
-    )
+    init = operations.add_parser("init", help="plan a versioned scaffold", allow_abbrev=False)
     init.add_argument(
         "directory", nargs="?", type=Path, help="existing project root (default .)"
     )
     init.add_argument(
         "--target", action="append", type=Path, help="named alternative to directory"
     )
+    init.add_argument("--template", choices=(TEMPLATE, CONSUMER), default=TEMPLATE)
+    init.add_argument("--provider", help="consumer-v1 logical provider identifier")
     mode = init.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="create missing files only")
     mode.add_argument("--check", action="store_true", help="exit 1 on drift without writing")
@@ -56,13 +59,15 @@ def main() -> int:
     try:
         if args.operation == "check":
             return check(target, args.json)
-        entries = scaffold(target, write=args.write)
+        if (args.template == CONSUMER) != (args.provider is not None):
+            parser.error("--provider is required exclusively for consumer-v1")
+        entries = scaffold(target, write=args.write, provider=args.provider)
         ids = {"missing": "INIT001", "conflict": "INIT002"}
         if args.json:
             print(
                 json.dumps(
                     {
-                        "template": TEMPLATE,
+                        "template": args.template,
                         "files": [{**asdict(e), "rule_id": ids.get(e.status)} for e in entries],
                     },
                     sort_keys=True,

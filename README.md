@@ -1,6 +1,6 @@
 # Ansibler
 
-Ansibler generates its own installation scaffold with `init` and checks
+Ansibler generates consumer and installer scaffolds with `init` and checks
 local Ansible YAML with `check`. The supported controller is Ubuntu 24.04
 x86-64 with CPython 3.12 and ansible-core 2.19.5. The wheel lock targets
 this environment. Python 3.10 and 3.11 controllers remain unevaluated.
@@ -21,7 +21,7 @@ python -m build --no-isolation
 python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
 cp requirements-runtime.txt wheelhouse/
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.4.0-py3-none-any.whl)"
+wheel="$(realpath dist/ansibler-0.5.0-py3-none-any.whl)"
 ansible-playbook -i localhost, ansible/install.yml \
   -e "ansibler_wheelhouse=$PWD/wheelhouse" \
   -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
@@ -44,7 +44,19 @@ ansible-doc metadata. Short names, dynamic references and templated
 arguments remain explicitly unverified.
 See [scope, limits and exit codes](docs/check.md).
 
-## Generate into an existing project root
+## Start a consumer project
+
+```sh
+ansibler init . --template consumer-v1 --provider example --plan
+ansibler init . --template consumer-v1 --provider example --write
+ansibler check . --json
+```
+
+The [consumer template](docs/consumer.md) creates a release declaration,
+three hook directories, migration instructions and a shared executable
+deploy.sh. Deployment operations are unavailable in this static release.
+
+## Generate the installer into an existing project root
 
 ```sh
 project="$(mktemp -d)"
