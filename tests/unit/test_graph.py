@@ -228,5 +228,5 @@ class GraphTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertEqual(
                 [d["rule"] for d in json.loads(result.stdout)["diagnostics"]],
-                ["PATH001", "TASK002", "YAML003"],
+                ["PATH001", "MOD001", "TASK002", "MOD001", "YAML003"],
             )

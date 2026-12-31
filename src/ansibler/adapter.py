@@ -18,8 +18,8 @@ from ruamel.yaml.error import MarkedYAMLError
 from ruamel.yaml.events import AliasEvent
 
 from .model import Artifact, Context, Diagnostic, Edge, Kind, Modifier, Span, Task
+from .pins import PINS
 
-PINS = {"ansible-lint": "25.12.0", "ansible-core": "2.19.5", "ruamel.yaml": "0.19.1"}
 PLAY_IMPORTS = (
     "import_playbook",
     "ansible.builtin.import_playbook",

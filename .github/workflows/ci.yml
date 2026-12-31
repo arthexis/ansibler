@@ -44,3 +44,36 @@ jobs:
           ansible-lint --offline ansible/install.yml
           python tests/integration/bootstrap.py dist/*.whl
           git diff --exit-code -- ansible
+
+  upstream-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe upstream interfaces in a separate controller environment
+        run: |
+          python -m venv "$RUNNER_TEMP/probe"
+          source "$RUNNER_TEMP/probe/bin/activate"
+          grep -vE '^(ansible-core|ansible-lint)==' requirements-ci.txt > "$RUNNER_TEMP/constraints.txt"
+          python -m pip install -c "$RUNNER_TEMP/constraints.txt" ansible-core==2.21.7 ansible-lint==26.11.1
+          ansible-playbook -i localhost, --syntax-check tests/fixtures/local/site.yml
+          ansible-lint --offline ansible/install.yml
+          python -I -B -m ansible.cli.doc --json ansible.builtin.command > "$RUNNER_TEMP/command.json"
+          python -I -B - "$RUNNER_TEMP/command.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from ansiblelint.config import options
+          from ansiblelint.utils import Task
+          name = "ansible.builtin.command"
+          doc = json.loads(Path(sys.argv[1]).read_text())[name]["doc"]
+          assert doc["options"]["argv"]["elements"] == "str"
+          assert options.skip_action_validation
+          action = Task({name: "echo test"}, filename="test.yml").normalized_task["action"]
+          assert action["__ansible_module_original__"] == name
+          assert action["_raw_params"] == "echo test"
+          PY

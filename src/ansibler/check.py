@@ -59,12 +59,17 @@ def _guard(event: str, args: tuple[object, ...]) -> None:
 
 
 def _run() -> int:
+    from .catalog import catalog
+    from .contracts import validate
+
+    # Fixed, trusted batch before reading the target. Never relax the parser guard.
+    contracts = catalog()
     sys.addaudithook(_guard)
     # Keep third-party messages, potentially including task values, off stdout.
     with open(os.devnull, "w") as sink, redirect_stdout(sink):
         from .graph import scan
 
-        graph = scan(Path(sys.argv[1]))
+        graph = validate(scan(Path(sys.argv[1])), contracts)
     errors = sum(d.level == "error" for d in graph.diagnostics)
     counts = {
         "files": len(graph.artifacts),
