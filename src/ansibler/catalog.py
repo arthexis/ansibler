@@ -109,5 +109,13 @@ def _batch(core_version: str, collection: str, modules: tuple[str, ...]) -> Cata
     return MappingProxyType(result)
 
 
-def catalog() -> Catalog:
-    return _batch(version("ansible-core"), COLLECTION, MODULES)
+def catalog(lifecycle: Path | None = None, project: Path | None = None) -> Catalog:
+    builtin = _batch(version("ansible-core"), COLLECTION, MODULES)
+    if lifecycle is None:
+        return builtin
+    if project is None:
+        raise ValueError("missing scan target")
+    from .lifecycle_catalog import FQCN, documentation
+
+    options = _options(documentation(lifecycle, project)["options"])
+    return MappingProxyType({**builtin, FQCN: options})

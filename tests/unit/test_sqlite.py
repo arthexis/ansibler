@@ -240,6 +240,28 @@ sys.exit(1)
             self.assertEqual(self.backup()["state"], "backup_verified")
             self.assertEqual(calls.call_count, 2)
 
+    def test_documentation_matches_argument_spec(self) -> None:
+        from collection.plugins.modules import sqlite_migrate
+
+        # Capture the reviewed local source's runtime spec only in this test.
+        # The scanner never imports a collection or a consumer module.
+        with patch.object(sqlite_migrate, "AnsibleModule") as constructor:
+            constructor.side_effect = SystemExit
+            with self.assertRaises(SystemExit):
+                sqlite_migrate.main()
+        actual = constructor.call_args.kwargs
+        self.assertTrue(actual["supports_check_mode"])
+        from ansibler.lifecycle_catalog import _literal
+
+        docs = _literal(Path(sqlite_migrate.__file__).read_bytes())
+        self.assertEqual(
+            actual["argument_spec"],
+            {
+                key: {k: v for k, v in option.items() if k != "description"}
+                for key, option in docs["options"].items()
+            },
+        )
+
     def test_installed_play(self) -> None:
         env = {
             **os.environ,
@@ -296,7 +318,57 @@ sys.exit(1)
             "ansible_python_interpreter=" + sys.executable,
             str(play),
         )
-        run("ansibler", "check", str(play.parent), "--json")
+        check = ("ansibler", "check", str(play.parent), "--json")
+        approved = (*check, "--lifecycle-root", str(self.root))
+
+        def rules(log: str) -> set[str]:
+            return {d["rule"] for d in json.loads(log)["diagnostics"]}
+
+        self.assertIn("MOD001", rules(run(*check)))
+        self.assertNotIn("MOD001", rules(run(*approved)))
+        valid = play.read_text()
+        marker = self.root / "executed"
+        for replacement, expected, status in (
+            ("private-sentinel: private-sentinel", "MOD002", 1),
+            ("operation: private-sentinel", "MOD005", 1),
+            ("operation: [private-sentinel]", "MOD004", 1),
+            ("operation: 17", "MOD007", 0),
+            (f"""operation: "{{{{ lookup('pipe', 'touch {marker}') }}}}" """, "TASK002", 0),
+        ):
+            play.write_text(valid.replace("operation: backup", replacement))
+            findings = rules(run(*approved, code=status))
+            self.assertIn(expected, findings)
+            self.assertNotIn("MOD001", findings)
+        play.write_text(valid.replace(f"        attempt: '{ATTEMPT}'", ""))
+        self.assertIn("MOD003", rules(run(*approved, code=1)))
+        play.write_text(valid)
+        package = self.root / "ansible_collections/ansibler/lifecycle"
+        source = package / "plugins/modules/sqlite_migrate.py"
+        manifest = package / "MANIFEST.json"
+        for path, data in (
+            (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
+            (manifest, manifest.read_text().replace("0.5.0", "0.5.1")),
+        ):
+            old = path.read_bytes()
+            try:
+                path.write_text(data)
+                run(*approved, code=2)
+            finally:
+                path.write_bytes(old)
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        for invalid in (alias, self.root / "absent"):
+            run(*check, "--lifecycle-root", str(invalid), code=2)
+        extra = package / "plugins/action"
+        extra.mkdir()
+        try:
+            run(*approved, code=2)
+        finally:
+            extra.rmdir()
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.guard.exists())
+        self.assertEqual(self.snapshot(), self.before)
+        self.assertNotIn("MOD001", rules(run(*approved)))
         run(*args, "--check")
         self.assertEqual(self.snapshot(), self.before)
         self.assertFalse(self.guard.exists())

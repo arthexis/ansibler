@@ -119,8 +119,9 @@ physical layouts. The receipt binds the original serialized source and
 the actual destination separately.
 
 The installed collection test in tests/unit/test_sqlite.py exercises
-ansibler check and ansible-playbook on disposable localhost data. Static
-analysis leaves external module effects unverified. A separate process
+ansibler check and ansible-playbook on disposable localhost data. The scanner uses
+the pinned offline lifecycle contract described in check.md before running
+the play. Module effects remain unverified by static analysis. A separate process
 checks SQLite contention at admission and receipt time. These tests
 do not prove systemd integration or power loss durability.
 

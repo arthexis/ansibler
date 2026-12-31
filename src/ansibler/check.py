@@ -10,8 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def check(target: Path, machine: bool) -> int:
-    result = _scan(target, "json" if machine else "text")
+def check(target: Path, machine: bool, lifecycle: Path | None = None) -> int:
+    result = _scan(target, "json" if machine else "text", lifecycle)
     if result.returncode in (0, 1):
         return result.returncode
     print(
@@ -20,7 +20,9 @@ def check(target: Path, machine: bool) -> int:
     return 2
 
 
-def _scan(target: Path, mode: str) -> subprocess.CompletedProcess[bytes]:
+def _scan(
+    target: Path, mode: str, lifecycle: Path | None = None
+) -> subprocess.CompletedProcess[bytes]:
     with TemporaryDirectory(dir="/tmp") as work:
         config = Path(work) / "ansible.cfg"
         config.write_text("[defaults]\n")
@@ -33,6 +35,7 @@ def _scan(target: Path, mode: str) -> subprocess.CompletedProcess[bytes]:
                 "ansibler.check",
                 str(target.absolute()),
                 mode,
+                *([str(lifecycle)] if lifecycle is not None else []),
             ],
             cwd=work,
             env={
@@ -70,7 +73,7 @@ def _run() -> int:
     from .policy import check as policy_check
 
     # Fixed, trusted batch before reading the target. Never relax the parser guard.
-    contracts = catalog()
+    contracts = catalog(Path(sys.argv[3]) if len(sys.argv) > 3 else None, Path(sys.argv[1]))
     sys.addaudithook(_guard)
     # Keep third-party messages, potentially including task values, off stdout.
     with open(os.devnull, "w") as sink, redirect_stdout(sink):
