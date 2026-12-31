@@ -213,6 +213,33 @@ the offline collection and runs the playbooks through Ansible.
 The controller and its observation callbacks are trusted. The new helper
 has no provider callback loader, production adapter or automatic restart.
 The guest does not exercise power loss, a live writer release, or replacing
-a production database. WAL and restore remain separate
-offline acceptance tests described in [recovery](recovery.md). A failed
+a production database. Additional offline cases are described in [recovery](recovery.md). A failed
 or uncertain result always requires independent offline reconciliation.
+
+
+### Unit selection and recovery boundaries
+
+The process-bound lease points to a private directory. Each systemd unit
+requires its own marker via the %n specifier. For the SQLite probe the
+controller checks the exact selected tuple against the durable admission
+and creates markers only for those units. With the authorized service and
+timer still running, the guest explicitly starts the initially inactive
+timer and requires ConditionResult=no, an inactive unit and empty cgroup.
+Calendar leases grant the selected timers and their paired oneshots only.
+
+Two more guest cases use the same timer-driven writer and retained fence.
+
+* WAL mode records a trusted fixture digest after committing row 42. The
+  writer holds an uncommitted row 43 when systemd stops it. Recover only
+  a clone, compare the raw WAL with the preserved original, and require
+  exactly row 42 in the verified clone. No original WAL is checkpointed.
+* In a fresh pre-activation case, confirm the successful migration and
+  independently check its receipt before authorizing restore. Verify the
+  captured replacement source, exact backup bytes, original version and
+  row, absence of migration history and the durable recovery acknowledgement.
+  The old inode-bound authorization must fail after replacement.
+
+Both cases test denied starts before and after reboot. A3b3 never grants
+writer admission or changes the active release. A4 must separately prove
+compatible code and database identity, health and authority to open
+admission. A read-only probe is the only permitted restart in this cut.
