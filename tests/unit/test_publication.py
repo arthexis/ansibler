@@ -97,3 +97,56 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse((self.cut.fence / "consumed/publication.json").exists())
         with self.assertRaises(Refused):
             self.apply()
+
+    def test_reservation_without_intent(self) -> None:
+        from collection.plugins.module_utils.publication import put
+
+        with patch(put.__module__ + ".put", side_effect=OSError), self.assertRaises(OSError):
+            self.apply()
+        self.assertEqual(os.listdir(self.cut.fence / "consumed"), [])
+        with self.assertRaises(FileExistsError):
+            self.apply()
+        self.assertEqual(os.readlink(self.live), "baseline")
+
+    def test_last_fsync_reconcile(self) -> None:
+        from collection.plugins.module_utils.lifecycle import Plan, Topology, binding
+        from collection.plugins.module_utils.recovery import reconcile
+
+        attempt = "a" * 32
+        self.cut.attempt = attempt
+        self.cut.plan = Plan(
+            Topology((("api", ()),), (), ("api",)), OLD, OLD, OLD, OLD, "store"
+        )
+        self.cut.running = ("api.service",)
+        self.cut.admission = binding(self.cut.plan, attempt) + " api.service"
+        sync = os.fsync
+        consumed = self.cut.fence / "consumed"
+
+        def fail(fd: int) -> None:
+            if (consumed / "published_fenced").exists():
+                raise OSError
+            sync(fd)
+
+        with patch("os.fsync", side_effect=fail), self.assertRaises(OSError):
+            self.apply()
+        self.assertTrue((consumed / "published_fenced").is_dir())
+        evidence = consumed / "publication.json"
+        original = evidence.read_bytes()
+
+        def recover(ticket: str = attempt) -> str:
+            return reconcile(self.cut, self.reader, REQUEST, "recover", ticket, "b" * 32)
+
+        with self.assertRaises(Refused):
+            recover("c" * 32)
+        evidence.write_bytes(b"{}")
+        with self.assertRaises(Refused):
+            recover()
+        evidence.write_bytes(original)
+        self.reader.confirm.return_value = False
+        with self.assertRaises(Refused):
+            recover()
+        self.reader.confirm.return_value = True
+        self.assertEqual(recover(), NEW)
+        with self.assertRaises(Refused):
+            recover()
+        self.reader.restore_previous.assert_not_called()
