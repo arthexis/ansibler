@@ -666,16 +666,6 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
             "-p",
             str(self.root),
         )
-        package = self.root / "ansible_collections/ansibler/lifecycle"
-        info = json.loads((package / "MANIFEST.json").read_bytes())
-        info["file_manifest_file"].pop("chksum_sha256")
-        listing = json.loads((package / "FILES.json").read_bytes())
-        listing["files"].sort(key=lambda item: item["name"])
-        print("NEW PIN", sha(json.dumps([info, listing], sort_keys=True).encode()), flush=True)
-        listing["files"] = [
-            x for x in listing["files"] if x["name"] != "plugins/module_utils/publication.py"
-        ]
-        print("OLD PIN", sha(json.dumps([info, listing], sort_keys=True).encode()), flush=True)
         import textwrap
 
         published = subprocess.run(
