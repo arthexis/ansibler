@@ -91,6 +91,7 @@ def encode(manifest: dict[str, Any], source: str) -> bytes:
     require(isinstance(args, list) and 1 <= len(args) <= 32)
     require(all(isinstance(arg, str) for arg in args))
     require(args[0] == transport["executable"] and args[0].startswith("/"))
+    require("releases" not in Path(args[0]).parts and ".." not in Path(args[0]).parts)
     tools = manifest["tools"]
     require(isinstance(tools, list) and len(tools) <= 64)
     for tool in tools:
@@ -161,11 +162,13 @@ class Registry:
                 finally:
                     if child.poll() is None:
                         child.kill()
-        result = json.loads(raw, object_pairs_hook=unique)
+        result: dict[str, Any] = json.loads(raw, object_pairs_hook=unique)
         require(isinstance(result, dict) and result["source_id"] == self.params["source_id"])
         return result
 
     def head(self, data: dict[str, Any], status: str) -> tuple[int, str | None]:
+        fields = {"status", "source_id", "generation", "active", "manifest_sha256", "changed"}
+        require(set(data) == fields)
         require(data["status"] == status and type(data["changed"]) is bool)
         generation = data["generation"]
         require(type(generation) is int and 0 <= generation < 2**63)
