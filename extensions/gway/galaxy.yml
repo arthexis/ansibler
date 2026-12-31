@@ -1,0 +1,9 @@
+---
+namespace: ansibler
+name: gway
+version: 0.1.0
+authors:
+  - Ansibler contributors
+readme: README.md
+description: Independent local provider catalog adapter
+repository: https://github.com/arthexis/ansibler

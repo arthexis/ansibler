@@ -26,6 +26,9 @@ jobs:
           ruff format --check src tests collection/plugins
           ruff check src tests collection/plugins
           mypy
+          ruff format --check extensions/gway/plugins
+          ruff check extensions/gway/plugins
+          mypy extensions/gway/plugins
       - name: Build and exercise the wheel
         run: |
           python -m build --no-isolation
