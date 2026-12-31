@@ -81,3 +81,20 @@ jobs:
           assert action["__ansible_module_original__"] == name
           assert action["_raw_params"] == "echo test"
           PY
+
+  disposable-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build an isolated guest from Ubuntu packages and run two boots
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -yq --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools systemd-sysv python3-cryptography e2fsprogs
+          bash tests/vm/boot.sh

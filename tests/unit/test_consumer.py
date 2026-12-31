@@ -146,7 +146,7 @@ class ConsumerTests(unittest.TestCase):
         double.write_text("""#!/usr/bin/python3
 import json, sys
 if sys.argv[1:] == ["--version"]:
-    print("ansibler 0.7.0")
+    print("ansibler 0.8.0")
 else:
     print(json.dumps(sys.argv[1:]))
     sys.exit(37)

@@ -10,7 +10,7 @@
           - ansibler_controller.cli is match('^/')
           - "'$' not in ansibler_controller.cli"
           - ansibler_controller.cli == (ansibler_controller.cli | ansible.builtin.realpath)
-          - ansibler_controller.version == '0.7.0'
+          - ansibler_controller.version == '0.8.0'
           - ansibler_gate in ['plan', 'apply', 'status']
         quiet: true
 

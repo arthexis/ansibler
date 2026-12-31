@@ -50,8 +50,8 @@ The observer measures actual state independently of the backend. It has
 no authority to choose a target. The two public pins separate signing
 purposes when transporting evidence across a trust boundary. They can
 serve multiple projects under the same controller policy. No per-project
-PKI is required. This release accepts signed transport only. A future A2b2
-local reader inside the trusted controller could pass independently
+PKI is required. This release accepts signed transport only. An A2b2
+local reader inside the trusted controller can pass independently
 measured typed observations and authenticated admission to the same
 decision logic. Keep that internal interface separate from parsing external
 input. Never fall back to unsigned input after verification fails.
@@ -125,3 +125,5 @@ Before enabling a host backend, require these additional increments.
    preserve evidence and prevent false completion. Recovery remains separate.
 
 No live provider, production credentials or control plane are required.
+
+See the [disposable systemd experiment](systemd-lab.md) for the first A2b2 slice and its limits.
