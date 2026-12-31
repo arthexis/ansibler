@@ -17,7 +17,7 @@ Protect the variables, environment and logging. The role checks signed
 evidence even in check mode and performs no service operations.
 See docs/evidence.md in the repository for the trust boundary.
 
-## Internal rehearsal API (0.5.0)
+## Internal rehearsal API (0.6.0)
 
 The controller-side Python module plugins/module_utils/lifecycle.py uses
 the installed Ansibler 0.8.0 trusted reader. It is not a remote Ansible
@@ -28,9 +28,9 @@ The internal scheduler adapter covers three missed persistent calendar
 windows in the disposable guest. It requires a retained snapshot and fresh
 controller authorization. See docs/systemd-lab.md for acceptance and limits.
 
-## SQLite preparation (0.5.0)
+## SQLite preparation (0.6.0)
 
-The ansibler.lifecycle.sqlite_migrate module supports plan and backup for
+The ansibler.lifecycle.sqlite_migrate module supports plan, backup and additive migration for
 one private cooperative laboratory store. See docs/sqlite.md in the
 repository for the writer protocol, admission and refusal cases. Keep
-the fence closed after backup. SQL execution and restore are unsupported.
+the fence closed after backup. Only sqlite-v2 allows restricted CREATE TABLE steps. Restore is unsupported.

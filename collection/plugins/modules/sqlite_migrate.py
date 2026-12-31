@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""A3a. Prepare an offline SQLite backup in a private cooperative store."""
+"""A3b1. Prepare or migrate SQLite in a private cooperative store."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ DOCUMENTATION = """
 module: sqlite_migrate
 short_description: Validate a forward chain and prepare a verified SQLite backup
 description:
-  - For one private cooperative laboratory store. Never executes migration SQL.
+  - For one private cooperative laboratory store. Only sqlite-v2 supports additive table migrations.
 version_added: "0.5.0"
 author: Ansibler contributors
 options:
@@ -40,7 +40,7 @@ options:
     description: Admitted 32 digit lowercase hexadecimal attempt.
   operation:
     type: str
-    choices: [plan, backup]
+    choices: [plan, backup, migrate]
     default: plan
     description: Check mode always plans.
 attributes:
@@ -58,7 +58,7 @@ EXAMPLES = """
 """
 RETURN = """
 state:
-  description: planned, backup_verified, blocked or incomplete.
+  description: planned, backup_verified, migrated_fenced, blocked or incomplete.
   type: str
   returned: always
 """
@@ -112,10 +112,35 @@ def version(value: object) -> int:
 
 
 @dataclass(frozen=True)
+class Step:
+    name: str
+    target: int
+    sha256: str
+    table: str
+    sql: str
+
+
+def table_name(sql: str) -> str:
+    # One statement in a closed grammar. No expressions, virtual tables,
+    # transaction control, triggers, PRAGMAs, comments or identifiers to expand.
+    ident = r"[a-z][a-z0-9_]{0,62}"
+    column = rf"{ident} (?:TEXT|INTEGER|BLOB|REAL)(?: PRIMARY KEY)?"
+    match = re.fullmatch(
+        rf"CREATE TABLE ({ident}) *\(({column}(?:, *{column}){{0,31}})\);?", sql, re.ASCII
+    )
+    if not match or match[1].startswith(("sqlite_", "ansibler_")):
+        raise ValueError
+    return match[1]
+
+
+@dataclass(frozen=True)
 class Chain:
     source: int
     target: int
     count: int
+    steps: tuple[Step, ...]
+    revision: str | None
+    baseline: str | None
 
 
 def contract(root: Path, pin: str, attempt: str) -> Chain:
@@ -127,7 +152,8 @@ def contract(root: Path, pin: str, attempt: str) -> Chain:
     require(
         isinstance(spec, dict)
         and set(spec)
-        == {
+        == ({"revision", "source_sha256"} if spec.get("schema") == "sqlite-v2" else set())
+        | {
             "schema",
             "attempt",
             "database",
@@ -139,7 +165,12 @@ def contract(root: Path, pin: str, attempt: str) -> Chain:
             "migrations",
         }
     )
-    require(spec["schema"] == "sqlite-v1" and spec["attempt"] == attempt)
+    require(spec["schema"] in ("sqlite-v1", "sqlite-v2") and spec["attempt"] == attempt)
+    upgrade = spec["schema"] == "sqlite-v2"
+    if upgrade:
+        hex_id(spec["revision"], 64)
+        hex_id(spec["source_sha256"], 64)
+    steps: list[Step] = []
     require(spec["database"] == "store.sqlite" and spec["destination"] == "backups")
     require(spec["protocol"] == "directory-flock-v1")
     writers = spec["writers"]
@@ -168,8 +199,14 @@ def contract(root: Path, pin: str, attempt: str) -> Chain:
         last = entry["target"]
         sql = file_bytes(root / (name + ".sql"), 1048576)
         require(digest(sql) == entry["sha256"] and bool(sql.decode("utf8").strip()))
+        if upgrade:
+            require(len(sql) <= 8192)
+            literal = sql.decode("utf8").strip()
+            steps.append(Step(name, last, entry["sha256"], table_name(literal), literal))
     require(last == version(spec["target"]))
-    return Chain(source, last, len(ids))
+    return Chain(
+        source, last, len(ids), tuple(steps), spec.get("revision"), spec.get("source_sha256")
+    )
 
 
 def identity(db: Path) -> tuple[int, ...]:
@@ -202,7 +239,8 @@ def verify(conn: sqlite3.Connection, source: int, deadline: float) -> None:
     conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     conn.execute("PRAGMA trusted_schema=OFF")
     conn.execute("PRAGMA temp_store=MEMORY")
-    conn.execute("BEGIN")
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
     require(conn.execute("PRAGMA user_version").fetchone() == (source,))
     require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
     require(conn.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -235,6 +273,13 @@ def sync(path: Path) -> None:
         os.close(fd)
 
 
+def acknowledge(fence: Path, name: str) -> None:
+    # Publication can be visible before the parent entry is durable. On EIO
+    # retain all evidence and let the caller report an incomplete operation.
+    (fence / name).mkdir(mode=0o700)
+    sync(fence)
+
+
 def write(path: Path, data: dict[str, object]) -> None:
     with path.open("x", encoding="ascii") as out:
         json.dump(data, out, sort_keys=True)
@@ -254,7 +299,7 @@ class Preparation:
         require(
             os.geteuid() != 0
             and str(root.resolve(strict=True)) == store
-            and operation in ("plan", "backup")
+            and operation in ("plan", "backup", "migrate")
         )
         protected(root, True)
         fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
@@ -262,14 +307,21 @@ class Preparation:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             require(os.path.samestat(os.fstat(fd), protected(root, True)))
             return self.prepare(
-                root, manifest_sha256, attempt, operation == "backup" and not check
+                root,
+                manifest_sha256,
+                attempt,
+                operation != "plan" and not check,
+                operation == "migrate",
             )
         finally:
             os.close(fd)
 
-    def prepare(self, root: Path, pin: str, attempt: str, backup: bool) -> dict[str, object]:
+    def prepare(
+        self, root: Path, pin: str, attempt: str, backup: bool, migrate: bool = False
+    ) -> dict[str, object]:
         require(hasattr(sqlite3.Connection, "serialize"))
         chain = contract(root, pin, attempt)
+        require(not migrate or bool(chain.steps))
         db = root / "store.sqlite"
         dest = root / "backups"
         protected(dest, True)
@@ -283,6 +335,18 @@ class Preparation:
             require(src.execute("PRAGMA journal_mode").fetchone() == ("delete",))
             verify(src, chain.source, deadline)
             require(identity(db) == original)
+            if chain.steps:
+                require(digest(src.serialize()) == chain.baseline)
+                names = {step.table for step in chain.steps}
+                require(len(names) == chain.count)
+                names.add("ansibler_history")
+                for name in names:
+                    require(
+                        src.execute(
+                            "SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE", (name,)
+                        ).fetchone()
+                        is None
+                    )
             result: dict[str, object] = dict(
                 changed=False,
                 state="planned",
@@ -295,6 +359,11 @@ class Preparation:
             # Keep the read transaction open to prevent replacement by a SQLite
             # commit. A separate connection reserves the sole writer slot.
             with closing(connect(db, "rw")) as guard:
+                if migrate:
+                    guard.execute("PRAGMA foreign_keys=ON")
+                    guard.execute("PRAGMA trusted_schema=OFF")
+                    guard.execute("PRAGMA synchronous=FULL")
+                    require(guard.execute("PRAGMA foreign_keys").fetchone() == (1,))
                 guard.execute("BEGIN IMMEDIATE")
                 require(identity(db) == original)
                 fence.mkdir(mode=0o700)
@@ -303,6 +372,7 @@ class Preparation:
                 admission: dict[str, object] = dict(
                     attempt=attempt,
                     manifest_sha256=pin,
+                    revision=chain.revision,
                     identity=original,
                     source=chain.source,
                     target=chain.target,
@@ -338,7 +408,35 @@ class Preparation:
                         "state": "backup_verified",
                     },
                 )
-                (fence / "acknowledged").mkdir(mode=0o700)
+                acknowledge(fence, "acknowledged")
+                if migrate:
+                    require(source_hash == chain.baseline)
+                    src.execute("ROLLBACK")
+                    evidence = {
+                        **admission,
+                        "backup_sha256": checksum,
+                        "source_sha256": source_hash,
+                    }
+                    apply_chain(guard, chain, fence, attempt, pin, evidence, deadline)
+                    sync(db)
+                    sync(root)
+                    require(identity(db)[:2] == original[:2])
+                    with closing(connect(db, "ro")) as observed:
+                        verify(observed, chain.target, deadline)
+                        readback(observed, chain, attempt, pin)
+                        final_hash = digest(observed.serialize())
+                    require(digest(file_bytes(copy, 64 * 1024 * 1024)) == checksum)
+                    write(
+                        fence / "migration.json",
+                        {**evidence, "state": "migrated_fenced", "final_sha256": final_hash},
+                    )
+                    acknowledge(fence, "migration_ack")
+                    return {
+                        **result,
+                        "changed": True,
+                        "state": "migrated_fenced",
+                        "backup_sha256": checksum,
+                    }
                 return {
                     **result,
                     "changed": True,
@@ -347,13 +445,61 @@ class Preparation:
                 }
 
 
+def readback(conn: sqlite3.Connection, chain: Chain, attempt: str, pin: str) -> None:
+    rows = conn.execute("SELECT * FROM ansibler_history ORDER BY target").fetchall()
+    require(
+        rows
+        == [(s.name, s.sha256, s.target, attempt, pin, chain.revision) for s in chain.steps]
+    )
+    for step in chain.steps:
+        require(
+            conn.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (step.table,)
+            ).fetchone()
+            == (step.sql.removesuffix(";"),)
+        )
+
+
+def apply_chain(
+    conn: sqlite3.Connection,
+    chain: Chain,
+    fence: Path,
+    attempt: str,
+    pin: str,
+    evidence: dict[str, object],
+    deadline: float,
+) -> None:
+    require(conn.in_transaction and time.monotonic() < deadline)
+    write(fence / "intent.json", evidence)
+    conn.execute(
+        "CREATE TABLE ansibler_history (id TEXT PRIMARY KEY, sha256 TEXT, target INTEGER UNIQUE, attempt TEXT, manifest TEXT, revision TEXT)"
+    )
+    for step in chain.steps:
+        conn.execute(step.sql)
+        conn.execute(
+            "INSERT INTO ansibler_history VALUES (?,?,?,?,?,?)",
+            (step.name, step.sha256, step.target, attempt, pin, chain.revision),
+        )
+        conn.execute(f"PRAGMA user_version={step.target}")
+    verify(conn, chain.target, deadline)
+    readback(conn, chain, attempt, pin)
+    require(conn.in_transaction and time.monotonic() < deadline)
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    size = conn.execute("PRAGMA page_size").fetchone()[0]
+    require(pages * size <= 64 * 1024 * 1024)
+    write(fence / "commit_pending.json", evidence)
+    copy = fence.parent / "backups" / attempt / "backup.sqlite"
+    require(digest(file_bytes(copy, 64 * 1024 * 1024)) == evidence["backup_sha256"])
+    conn.execute("COMMIT")
+
+
 def main() -> None:
     module = AnsibleModule(
         argument_spec=dict(
             store=dict(type="str", required=True),
             manifest_sha256=dict(type="str", required=True),
             attempt=dict(type="str", required=True),
-            operation=dict(type="str", choices=["plan", "backup"], default="plan"),
+            operation=dict(type="str", choices=["plan", "backup", "migrate"], default="plan"),
         ),
         supports_check_mode=True,
     )
