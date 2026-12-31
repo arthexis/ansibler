@@ -273,6 +273,13 @@ def sync(path: Path) -> None:
         os.close(fd)
 
 
+def acknowledge(fence: Path, name: str) -> None:
+    # Publication can be visible before the parent entry is durable. On EIO
+    # retain all evidence and let the caller report an incomplete operation.
+    (fence / name).mkdir(mode=0o700)
+    sync(fence)
+
+
 def write(path: Path, data: dict[str, object]) -> None:
     with path.open("x", encoding="ascii") as out:
         json.dump(data, out, sort_keys=True)
@@ -401,9 +408,8 @@ class Preparation:
                         "state": "backup_verified",
                     },
                 )
-                (fence / "acknowledged").mkdir(mode=0o700)
+                acknowledge(fence, "acknowledged")
                 if migrate:
-                    sync(fence)
                     require(source_hash == chain.baseline)
                     src.execute("ROLLBACK")
                     evidence = {
@@ -424,7 +430,7 @@ class Preparation:
                         fence / "migration.json",
                         {**evidence, "state": "migrated_fenced", "final_sha256": final_hash},
                     )
-                    (fence / "migration_ack").mkdir(mode=0o700)
+                    acknowledge(fence, "migration_ack")
                     return {
                         **result,
                         "changed": True,

@@ -86,7 +86,8 @@ module does not discover processes or certify stopped systemd units.
   cooperative 30 second progress budget bound ordinary lab work. Blocking
   filesystem calls still need an outer timeout.
 * The module syncs cut/receipt.json and its directory before publishing
-  cut/acknowledged. Require successful module completion, acknowledgement
+  cut/acknowledged. It then syncs the cut directory before returning backup
+  success or starting any migration. Require successful module completion, acknowledgement
   and matching evidence together. A visible receipt alone cannot establish
   a successful sync. A missing acknowledgement after a crash is uncertain.
   Even success leaves cut occupied. A new or repeated attempt cannot adopt
@@ -165,9 +166,16 @@ cut after the SQLite commit and after the module exits.
    for SQLite rollback. No inverse SQL runs.
 3. Sync and reopen the same database, repeat verification, hash the final
    snapshot and recheck the backup. Require success, cut/migration.json
-   with migrated_fenced and cut/migration_ack together. The fence stays
+   with migrated_fenced and cut/migration_ack together. The module syncs
+   cut again after creating migration_ack and before success. The fence stays
    occupied even on success. No automatic replay or service restart.
-4. An incomplete result may include a committed database. Preserve every
+4. A marker may be visible during or after a failed directory sync. Treat
+   both acknowledgements as insufficient without a successful module result.
+   On sync error the module reports changed and incomplete, preserves all
+   evidence and blocks replay. Backup acknowledgement failure prevents DDL.
+   Migration acknowledgement failure occurs after commit. Reconcile the
+   attempt, ledger, database and receipts offline before any recovery.
+   An incomplete result may include a committed database. Preserve every
    file. A pending marker is not commit evidence. Real child SIGKILL tests
    cover both sides of commit, leaving a journal before commit or a durable
    ledger after commit. The tests do not prove a hot journal, storage failure

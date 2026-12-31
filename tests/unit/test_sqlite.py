@@ -1,5 +1,6 @@
 """Private disposable stores. No system services or production inventory."""
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -199,6 +200,58 @@ class BackupTests(unittest.TestCase):
         external.rename(self.db)
         (self.dest / ATTEMPT).mkdir()
         self.blocked()
+
+    def test_backup_ack_eio(self) -> None:
+        self.ack_failure("backup", "acknowledged", 1)
+
+    def test_migration_ack_eio(self) -> None:
+        self.ack_failure("migrate", "migration_ack", 3)
+
+    def test_backup_ack_eio_blocks_ddl(self) -> None:
+        self.ack_failure("migrate", "acknowledged", 1)
+
+    def ack_failure(self, operation: str, marker: str, version: int) -> None:
+        from collection.plugins.modules import sqlite_migrate
+
+        if operation == "migrate":
+            self.upgrade()
+        real_sync = os.fsync
+
+        def inject(fd: int) -> None:
+            if (self.guard / marker).is_dir() and os.path.samestat(
+                os.fstat(fd), self.guard.stat()
+            ):
+                raise OSError(errno.EIO, "private-sentinel")
+            real_sync(fd)
+
+        with (
+            patch.object(sqlite_migrate, "AnsibleModule") as constructor,
+            patch("os.fsync", side_effect=inject),
+        ):
+            module = constructor.return_value
+            module.params = dict(
+                store=str(self.store),
+                manifest_sha256=self.pin,
+                attempt=ATTEMPT,
+                operation=operation,
+            )
+            module.check_mode = False
+            sqlite_migrate.main()
+            module.exit_json.assert_not_called()
+            module.fail_json.assert_called_once()
+            failure = module.fail_json.call_args.kwargs
+            self.assertEqual(failure["state"], "incomplete")
+            self.assertTrue(failure["changed"])
+            self.assertNotIn("private-sentinel", str(failure))
+        self.assertTrue((self.guard / marker).is_dir())
+        self.assertEqual((self.guard / "intent.json").exists(), version == 3)
+        self.assertEqual((self.guard / "migration.json").exists(), version == 3)
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (version,))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            Preparation().run(str(self.store), self.pin, ATTEMPT, operation, False)
+        self.assertEqual(before, self.snapshot())
 
     def test_sync_interruption(self) -> None:
         job = Preparation()
