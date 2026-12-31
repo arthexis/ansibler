@@ -1,4 +1,4 @@
-# A2b3 · local readback and the disposable systemd experiment
+# A2b4a · local readback and the disposable systemd experiment
 
 The wheel exposes an internal Python interface in ansibler.local. A trusted
 controller supplies the requested and admitted digest and a reader under
@@ -83,24 +83,64 @@ power-loss or storage-failure test.
 
 The fixture has no user-selected units. Its root-owned test image, synthetic
 store identity and single-use directories are the authority for this test
-only. There is no host backend in deploy.sh. A kill while the volatile permit exists could leave it until reboot. Real authenticated package and
+only. There is no host backend in deploy.sh. The permit experiment covers denial of new starts, not termination of already running workers. Real authenticated package and
 effective policy measurement, crash-safe restart authorization, service
 drain protocols, independent process identity, operational diagnostic
 retention and host receipts still need separate review. A failed test
 discards the guest. No repair or adoption is attempted. First installation,
 database migrations, activation and recovery remain unsupported.
 
-## Future VM acceptance · persistent calendar timers
+## A2b4a · one missed calendar window
 
-The current OnActiveSec fixture exercises a relative timer and long-running
-writers. It does not cover missed calendar events. A later disposable VM
-test should pair OnCalendar and Persistent=true with a Type=oneshot writer.
-Record the original scheduler state, then cross a scheduled window while
-fenced. Assert zero writes throughout the fence and whenever verification
-is absent or fails, including a backend that exits zero on a stale revision.
-Only restore the previous state after explicit authorization and successful
-verification of the exact target. Require a new admitted attempt to test the
-declared catch-up behavior and check the write count for duplicate runs.
-A timer that began inactive must remain inactive. Measure daemon health,
-scheduler state and the oneshot result separately. A successful oneshot
-can already be inactive at observation time.
+Collection 0.3.0 adds an internal scheduler adapter. The trusted controller
+owns the policy, reader, authorizations and private state tree. The only
+systemd implementation is the isolated test guest. Neither signed evidence
+transport nor the installed deploy launcher gains a new input mode.
+
+A Calendar declares up to 16 logical timer names, an absolute UTC window,
+one admitted digest and mandatory single catch-up. The same specification
+generates the guest fragments and expected bytes. The guest checks owner,
+mode, fragment location, load status, pending reload, drop-ins and the
+baseline daemon fragment. The fixture schedules one additional far-future
+occurrence to keep the timer waiting after the missed event. It does not
+wait for or certify that second occurrence.
+
+* Before the window, pause requires an exact healthy baseline and idle
+  jobs. It records a digest over policy, cut attempt, store identity,
+  scheduler states and counters, then stops only previously active timers.
+  The controller retains the snapshot in memory. A lost snapshot blocks
+  continuation. The synced paused receipt precedes publication of ready.
+* After the window, resume requires a fresh authorization for that snapshot
+  and revision. An exclusive lock serializes checks. The controller consumes
+  each authorization once, with at most four checks. Missing, stale or
+  unhealthy daemon evidence leaves timers stopped. A verified retry uses
+  another attempt. Before starting anything, sync the restoring marker and
+  authorization. Once restoration starts, automatic replay is forbidden,
+  including after an ambiguous error.
+* The guest starts only the previously active timer. A real Persistent=true
+  OnCalendar timer triggers a Type=oneshot service. Daemon health uses
+  advancing counters and independent PID and revision observations.
+  Scheduler state uses ActiveState. A successful oneshot must return to
+  idle with an empty cgroup, a successful result, zero exit status and one
+  durable write identifying the approved attempt. An initially inactive
+  timer stays inactive with zero writes. The controller samples counters
+  again after checking the daemon. The synced observed receipt precedes
+  the complete acknowledgement. Missing acknowledgement never proves
+  completion. Diagnostics are bounded categories, not raw command output.
+
+The guest checks zero job writes after the missed window and stale
+verification, then exactly one after fresh approval and again after reboot.
+The fixture stops the timer after observing restoration. This experiment
+does not demonstrate arbitrary recurring schedules, clock jumps, several
+missed events, continuous scheduler availability or power-loss recovery.
+
+## Process-bound guest permission
+
+Both fixtures derive the same unit condition. A volatile permit points
+through the controller's open directory descriptor in procfs to a random
+per-lease token. The controller child is killed with the permit live before
+starting workers. After the parent reaps it, the dangling link must not
+allow a new systemd start. Reboot removes the volatile link. The persistent
+fence and attempt receipt remain. This assumes the trusted, isolated guest
+and protected runtime directories. It does not revoke an already dispatched
+job, recover a killed controller, or authorize production restarts.

@@ -34,6 +34,8 @@ class GuestIsolationTests(unittest.TestCase):
                     lambda: guest.ctl("show", "unused"),
                     lambda: guest.record(state, "unused"),
                     lambda: guest.exercise("normal", "verified"),
+                    guest.calendar_case,
+                    lambda: guest.lease("calendar").__enter__(),
                     guest.main,
                 ):
                     with self.assertRaises(PermissionError):
