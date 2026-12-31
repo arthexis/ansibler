@@ -8,8 +8,10 @@ from .declaration import Phase, Release
 from .model import Diagnostic, Edge, Graph, Span, Task
 
 RULES = {
-    "DEC001": "invalid v1 declaration or unsupported field",
+    "DEC001": "invalid release declaration or unsupported field",
     "DEC002": "duplicate resource, policy source or hook",
+    "DEP003": "timer needs a declared service",
+    "REF001": "authority path references must match declared stores",
     "DEP001": "missing service dependency",
     "DEP002": "cyclic service dependency",
     "DB001": "store needs a declared owner and known writers",
@@ -85,6 +87,24 @@ def _phases(graph: Graph, release: Release, origin: Span, issues: set[Diagnostic
     def report(span: Span, rule: str) -> None:
         issues.add(Diagnostic(span, rule, RULES[rule]))
 
+    if release.authority:
+        issues.add(
+            Diagnostic(
+                origin,
+                "REF002",
+                "authority profile and paths require runtime verification",
+                "unverified",
+            )
+        )
+    if release.timers:
+        issues.add(
+            Diagnostic(
+                origin,
+                "DEP004",
+                "timer state and writer quiescence require runtime verification",
+                "unverified",
+            )
+        )
     if release.migrations:
         issues.add(
             Diagnostic(

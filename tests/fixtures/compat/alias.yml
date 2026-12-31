@@ -1,0 +1,2 @@
+- ansible.builtin.debug: &message {msg: example}
+- ansible.builtin.debug: *message

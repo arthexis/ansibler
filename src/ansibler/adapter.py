@@ -135,6 +135,8 @@ def _policy_keys(value: Any) -> bool:
     return isinstance(value, dict) and bool(
         set(value)
         & {
+            "timers",
+            "authority",
             "services",
             "stores",
             "migrations",

@@ -1,0 +1,20 @@
+---
+version: 2
+provider: example
+revision: r2
+authority:
+  profile: edge
+  paths: {ledger: ledger_path}
+services:
+  api: {needs: []}
+  maintenance: {needs: [api]}
+timers:
+  cleanup: {service: maintenance}
+stores:
+  ledger: {owner: api, writers: [api, maintenance]}
+migrations: {}
+entrypoints: [current/run.py, previous/run.py, current/bin/tool]
+hooks:
+  pre_cut: [hooks/inspect.yml]
+  cut: []
+  post_cut: []

@@ -1,0 +1,16 @@
+---
+version: 2
+provider: "@provider@"
+revision: "initial"
+authority:
+  profile: "@provider@"
+  paths: {}
+services: {}
+timers: {}
+stores: {}
+migrations: {}
+entrypoints: []
+hooks:
+  pre_cut: [hooks/pre_cut/main.yml]
+  cut: [hooks/cut/main.yml]
+  post_cut: [hooks/post_cut/main.yml]

@@ -10,6 +10,10 @@ Without a declaration the CLI retains ordinary structural, catalog and
 cross-option checks. That result provides no deployment approval.
 The checked-in bootstrap remains an ordinary project.
 
+The [consumer template](consumer.md) uses schema 2, which extends v1
+with timer and authority references. Both versions also accept stable
+current/run.py and previous/run.py entrypoints.
+
 ## Closed schema
 
 All example keys are mandatory. Unknown keys, unsupported versions and
@@ -46,7 +50,7 @@ starting with a letter or digit. Quote values with YAML implicit types.
   and identity references in recognized conditions or delegation.
   This conservative subset can flag groups. Keep host selection in data.
 * Consumer entrypoints are relative to the protected installation root.
-  PATH002 accepts current/bin or previous/bin followed by one lowercase
+  PATH002 also accepts current/bin or previous/bin followed by one lowercase
   executable name using letters, hyphens or underscores. Keep revision
   identity internal. This checks declared strings only.
 

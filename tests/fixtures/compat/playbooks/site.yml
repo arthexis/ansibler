@@ -1,0 +1,9 @@
+- hosts: localhost
+  roles:
+    - ../roles/sample
+  tasks:
+    - ansible.builtin.uri: {url: "https://example.invalid/", status_code: 200}
+    - ansible.builtin.debug: {msg: {example: true}}
+    - ansible.builtin.include_tasks:
+        file: tasks.yml
+        apply: {become: true}
