@@ -378,8 +378,28 @@ def calendar_case() -> None:
         require_guest()
         time.clock_settime(time.CLOCK_REALTIME, base + time.monotonic())
     record(CAL, "clock forward backward blocked")
-    time.sleep(max(0, policy.windows[-1] + 2 - time.time()))
-    expect(time.time() > policy.window)
+    time.sleep(max(0, policy.windows[-1] + 7 - time.time()))
+    snap.check_clock()
+    receipt = CAL / "fence" / "receipt"
+    before = receipt.read_bytes()
+    try:
+        require_guest()
+        time.clock_settime(time.CLOCK_REALTIME, time.time() - 4)
+        now = time.time()
+        expect(now > policy.windows[-1])
+        expect(now - time.monotonic() - snap.offset < -2.0)
+        try:
+            resume(snap, Authorization(snap.digest(), B, REV), reader, CAL)
+        except Refused:
+            expect(not (CAL / "fence" / B).exists() and receipt.read_bytes() == before)
+            expect(all(reader.writes(n) == 0 and not reader.running(n) for n in policy.names))
+        else:
+            raise RuntimeError
+    finally:
+        require_guest()
+        time.clock_settime(time.CLOCK_REALTIME, base + time.monotonic())
+    snap.check_clock()
+    record(CAL, "post-window negative drift blocked unused zero")
     ctl("start", policy.names[0] + ".service")
     expect(all(reader.writes(n) == 0 for n in policy.names))
     record(CAL, "three windows zero")

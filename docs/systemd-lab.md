@@ -131,7 +131,13 @@ wait for or certify that future occurrence.
 The guest holds an already dispatched oneshot until pause rejects it without
 creating a fence. The job then drains cooperatively. With scheduling paused,
 the guest moves its realtime clock forward and backward by 120 seconds
-and checks that neither probe consumes authorization. Restoration requires
+and checks that neither probe consumes authorization. Seven seconds after
+the final window, a separate four-second backward step leaves realtime
+past that window with measured offset drift below minus two seconds.
+The guest asserts both conditions before resume, then checks refusal,
+unchanged receipt, unused authorization, stopped timers and zero writes.
+It restores the clock and rechecks the same snapshot before reusing the
+authorization for the stale revision probe. Restoration requires
 the sampled realtime minus monotonic offset to stay within two seconds of
 the snapshot. This cannot detect a transient jump between samples.
 
