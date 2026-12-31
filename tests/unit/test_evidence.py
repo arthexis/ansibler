@@ -181,6 +181,11 @@ class Evidence(unittest.TestCase):
                 "-p",
                 tmp,
             )
+            run(
+                "python",
+                "-c",
+                "from ansible_collections.ansibler.lifecycle.plugins.module_utils.lifecycle import rehearse",
+            )
             play = root / "gate.json"
             forbidden = root / "no-elevation"
             forbidden.write_text("#!/bin/sh\ntouch " + str(root / "escalated") + "\nexit 99\n")
