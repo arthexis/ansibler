@@ -24,7 +24,8 @@ from collection.plugins.module_utils.lifecycle import (
     preview,
     rehearse,
 )
-from collection.plugins.module_utils.publication import Release, measure, publish
+from collection.plugins.module_utils.publication import Release, entry, measure, publish, put
+from collection.plugins.module_utils.recovery import reconcile
 from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
 from collection.plugins.module_utils.sqlite_cut import Cut, seal
 from collection.plugins.module_utils.unit_policy import UnitPolicy
@@ -531,7 +532,8 @@ def exercise(case: str, expected: str) -> None:
 
 
 OLD = b"fixture release A"
-SQL_CASES = ("dbpublish", "dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
+PUBLICATIONS = ("dbpublish", "dbback")
+SQL_CASES = (*PUBLICATIONS, "dbok", "dbkill", "dbeio", "dbwal", "dbrestore")
 OWNER = 65534
 
 
@@ -558,6 +560,23 @@ def writer(case: str) -> None:
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(fd, fcntl.LOCK_SH)
     db = store / sql.DB
+    if case in PUBLICATIONS and (store / "cut").exists():
+        revision = sql.digest((store / "selected").read_bytes())
+        live = sql.connect(db, "rw")
+        number = live.execute("PRAGMA user_version").fetchone()[0]
+        expect(
+            (revision, number) == ((REV, 3) if case == "dbpublish" else (sql.digest(OLD), 1))
+        )
+        expect(live.execute("SELECT * FROM events").fetchall() == [(42,)])
+        expect(live.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",))
+        live.execute("PRAGMA synchronous=FULL")
+        live.execute("INSERT INTO events VALUES (99)")
+        (store / "running").write_text(f"{os.getpid()} {revision}")
+        with (store / "written").open("ab") as marker:
+            marker.write(b"x")
+        (store / "business").touch()
+        while True:
+            signal.pause()
     (store / "running").write_text(f"{os.getpid()} {sql.digest(PAYLOAD.read_bytes())}")
     if os.path.lexists(store / "cut"):
         with closing(sql.connect(db, "ro")) as conn:
@@ -598,6 +617,12 @@ def sql_child(state: Path, action: str, pin: str, approval: str = "") -> int:
             with closing(sqlite3.connect(db)) as conn:
                 conn.execute("CREATE TABLE events(id INTEGER)")
                 conn.execute("PRAGMA user_version=1")
+        elif action == "business":
+            with closing(sql.connect(db, "ro")) as check:
+                expect(
+                    check.execute("SELECT * FROM events ORDER BY id").fetchall()
+                    == [(42,), (99,)]
+                )
         elif action == "confirm":
             chain = sql.contract(store, pin, A)
             fence = store / "cut"
@@ -709,10 +734,24 @@ class Database(Stoppable):
     def compatible(self, cut: Cut, release: Release) -> bool:
         require_guest()
         return (
-            self.state.name == "dbpublish"
+            self.state.name in PUBLICATIONS
             and cut.plan.active == sql.digest(OLD)
             and release.manifest == self.pin
             and release.requested == release.admitted == REV
+        )
+
+    def restore_previous(self, cut: Cut, release: Release) -> bool:
+        require_guest()
+        expect(self.state.name in PUBLICATIONS)
+        expect(not (cut.fence / ("issued-" + B)).exists())
+        recover_case(self, sql.digest(self.db.read_bytes()), release.migration_receipt)
+        return (
+            (self.store / "cut/recovery/ack").is_dir()
+            and self.db.read_bytes()
+            == (self.store / "backups" / A / "backup.sqlite").read_bytes()
+            and self.policy_matches(self.spec)
+            and all(self.inactive_empty(u) for u in self.spec.order())
+            and self.counter("") == cut.counters[0]
         )
 
     def confirm(self, cut: Cut, receipt: str) -> bool:
@@ -720,7 +759,8 @@ class Database(Stoppable):
         return (
             self.success
             and cut.attempt == A
-            and cut.plan.requested == sql.digest(PAYLOAD.read_bytes())
+            and cut.plan.requested
+            == sql.digest(OLD if self.state.name in PUBLICATIONS else PAYLOAD.read_bytes())
             and sql_child(self.state, "confirm", self.pin, receipt) == 0
         )
 
@@ -766,7 +806,7 @@ def sql_case(case: str) -> None:
     reader = Database(ROOT / case)
     store = reader.store
     state = reader.state
-    original = OLD if case == "dbpublish" else CURRENT
+    original = OLD if case in PUBLICATIONS else CURRENT
     PAYLOAD.write_bytes(original)
     state.mkdir(mode=0o755)
     store.mkdir(mode=0o700)
@@ -876,15 +916,31 @@ def sql_case(case: str) -> None:
         expect(not (state / "fence/consumed").exists())
     else:
         raise RuntimeError
-    if case == "dbpublish":
+    if case in PUBLICATIONS:
         packages = state / "packages"
         packages.mkdir(0o700)
         (packages / "baseline").mkdir(0o700)
         (packages / "baseline/current").mkdir(0o700)
         (packages / "baseline/current/run.py").write_bytes(original)
         (packages / "live").symlink_to("baseline")
-        proof = publish(cut, reader, Release(REV, REV, actual, reader.pin), CURRENT)
-        expect(sql.digest((state / "fence/consumed/publication.json").read_bytes()) == proof)
+        # Root-only evidence retained independently after acknowledged SQL success.
+        ticket = dict(
+            store=plan.store,
+            inode=cut.held.st_ino,
+            pin=reader.pin,
+            migration=actual,
+            counters=cut.counters,
+            running=cut.running,
+            admission=cut.admission,
+            attempt=A,
+        )
+        put(state / "authority", json.dumps(ticket, sort_keys=True).encode())
+        child = os.fork()
+        if child == 0:
+            proof = publish(cut, reader, Release(REV, REV, actual, reader.pin), CURRENT)
+            expect(sql.digest(entry(state / "fence/consumed/publication.json")) == proof)
+            os.kill(os.getpid(), signal.SIGKILL)
+        expect(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL)
         expect(measure(packages, "pair", prior) == Measurement(REV, REV, True))
         cut.check(reader)
         record(state, "published A to B with compatible backup and both fences held")
@@ -916,7 +972,7 @@ def sql_blocked(case: str) -> None:
     require_guest()
     reader = Database(ROOT / case)
     expect((reader.state / "fence").is_dir() and (reader.store / "cut").is_dir())
-    if case == "dbpublish":
+    if case in PUBLICATIONS:
         expect(measure(reader.state / "packages", "pair", sql.digest(OLD)).active == REV)
         expect((reader.state / "fence/consumed/published_fenced").is_dir())
     before = sql.digest(reader.db.read_bytes())
@@ -926,12 +982,75 @@ def sql_blocked(case: str) -> None:
     record(reader.state, "restart denied")
 
 
+def console(operation: str, case: str, attempt: str, approval: str) -> None:
+    require_guest()
+    expect(case in PUBLICATIONS and attempt == A and approval == B)
+    state = ROOT / case
+    reader = Database(state)
+    ticket = json.loads(entry(state / "authority"))
+    fence = state / "fence"
+    held = fence.lstat()
+    expect(ticket["attempt"] == attempt and held.st_ino == ticket["inode"])
+    reader.pin = ticket["pin"]
+    reader.success = True
+    old = sql.digest(OLD)
+    plan = Plan(reader.spec, old, old, old, old, ticket["store"])
+    cut = Cut(
+        plan,
+        fence,
+        held,
+        attempt,
+        tuple(ticket["running"]),
+        tuple(ticket["counters"]),
+        ticket["admission"],
+    )
+    request = Release(REV, REV, ticket["migration"], reader.pin)
+    service, timer, idle = reader.spec.order()
+    expect(cut.running == (service, timer))
+    revision = reconcile(cut, reader, request, operation, attempt, approval)
+    selected = entry(state / "packages/live/current/run.py")
+    expect(sql.digest(selected) == revision)
+    put(reader.store / "selected", selected)
+    os.chown(reader.store / "selected", OWNER, OWNER)
+    with lease(case, approval, cut.running):
+        try:
+            ctl("start", service)
+            await_file(reader.store / "business")
+            ctl("start", timer)
+            pid, actual = (reader.store / "running").read_text().split()
+            expect(
+                pid == ctl("show", "-p", "MainPID", "--value", service) and actual == revision
+            )
+            expect(reader.active(timer) and reader.inactive_empty(idle))
+            wal = reader.store / "store.sqlite-wal"
+            expect(wal.stat().st_size > 32)
+            before = sql.digest(wal.read_bytes())
+            try:
+                reconcile(cut, reader, request, "rollback", attempt, "c" * 32)
+            except Refused:
+                pass
+            else:
+                raise RuntimeError
+            expect(before == sql.digest(wal.read_bytes()))
+            expect(sql_child(state, "business", reader.pin) == 0)
+        finally:
+            ctl("stop", timer, service)
+    expect(all(reader.inactive_empty(u) for u in reader.spec.order()))
+    expect(sql_child(state, "business", reader.pin) == 0)
+    put(fence / "decision" / "observed", revision.encode())
+    record(state, operation + " verified after SIGKILL and reboot, WAL row preserved")
+
+
 def main() -> None:
     require_guest()
     import sys
 
     if len(sys.argv) > 1:
         unit = sys.argv[1]
+        if unit in ("recover", "rollback"):
+            expect(len(sys.argv) == 5)
+            console(unit, sys.argv[2], sys.argv[3], sys.argv[4])
+            return
         if unit == "sql":
             writer(sys.argv[2])
             return
@@ -966,6 +1085,10 @@ def main() -> None:
     if ROOT.exists():
         for case in SQL_CASES:
             sql_blocked(case)
+        for op, case in (("recover", "dbpublish"), ("rollback", "dbback")):
+            subprocess.run(
+                [sys.executable, "-B", __file__, op, case, A, B], check=True, timeout=100
+            )
         state = ROOT / "interrupted"
         expect((state / "fence" / ("issued-" + A)).is_dir())
         receipt = (state / "fence" / "receipt").read_text()
