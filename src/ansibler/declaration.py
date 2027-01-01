@@ -1,4 +1,4 @@
-"""Closed v1 release declaration. No interpolation or external references."""
+"""Closed versioned release declaration. No interpolation or external references."""
 
 import re
 from dataclasses import dataclass
@@ -43,6 +43,13 @@ class Timer:
 
 
 @dataclass(frozen=True)
+class Socket:
+    name: str
+    service: str
+    accept: bool
+
+
+@dataclass(frozen=True)
 class Authority:
     profile: str
     paths: tuple[tuple[str, str], ...]
@@ -53,6 +60,7 @@ class Release:
     version: int
     authority: Authority | None
     timers: tuple[Timer, ...]
+    sockets: tuple[Socket, ...]
     provider: str
     revision: str
     services: tuple[Service, ...]
@@ -97,11 +105,16 @@ def decode(data: Any) -> Release:
     require(
         isinstance(data, dict)
         and type(data.get("version")) is int
-        and data["version"] in (1, 2)
+        and data["version"] in (1, 2, 3)
     )
     version = data["version"]
     fields = "version provider revision services stores migrations hooks entrypoints"
-    record(data, fields + (" authority timers" if version == 2 else ""))
+    record(
+        data,
+        fields
+        + (" authority timers" if version >= 2 else "")
+        + (" sockets" if version == 3 else ""),
+    )
     provider = identifier(data["provider"])
     revision = data["revision"]
     require(
@@ -129,7 +142,8 @@ def decode(data: Any) -> Release:
         stores.append(Store(name, owner, writers))
     authority = None
     timers = []
-    if version == 2:
+    sockets = []
+    if version >= 2:
         refs = data["authority"]
         record(refs, "profile paths")
         paths = resources(refs["paths"])
@@ -142,6 +156,17 @@ def decode(data: Any) -> Release:
             service = identifier(definition["service"])
             require(service in raw, "DEP003")
             timers.append(Timer(timer, service))
+    if version == 3:
+        for socket, definition in resources(data["sockets"]).items():
+            record(definition, "service accept")
+            service = identifier(definition["service"])
+            accept = definition["accept"]
+            require(service in raw and type(accept) is bool, "DEP005")
+            # Accept=yes represents the default systemd template family, e.g.
+            # drive.socket -> drive@*.service, not a literal live member.
+            # Alternate unit-name mappings must be modeled separately.
+            require(not accept or socket == service, "DEP005")
+            sockets.append(Socket(socket, service, accept))
     migrations = []
     for name, item in resources(data["migrations"]).items():
         record(item, "source target gates")
@@ -178,6 +203,7 @@ def decode(data: Any) -> Release:
         version,
         authority,
         tuple(timers),
+        tuple(sockets),
         provider,
         revision,
         tuple(services),

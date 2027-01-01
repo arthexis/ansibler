@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .declaration import PHASES, Release, Store, Timer
+from .declaration import PHASES, Release, Socket, Store, Timer
 from .effects import Effect, InvalidEffect, Observation, Pin, Resource, describe, reviewed
 from .model import Graph
 from .policy import check
@@ -30,6 +30,7 @@ class Authority:
 class Evidence(StrEnum):
     READBACK = "independent_readback"
     RECOVERY = "recovery_evidence"
+    SOCKET_QUIESCENCE = "socket_and_instances_quiescent"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class Obligations:
     after: Observation
     store: Store | None
     timers: tuple[Timer, ...]
+    sockets: tuple[Socket, ...] = ()
     outstanding: tuple[Evidence, ...] = (Evidence.READBACK, Evidence.RECOVERY)
 
 
@@ -71,10 +73,17 @@ def _obligations(
             raise InvalidEffect("LIFE003")
         store = None
         timers: tuple[Timer, ...] = ()
+        sockets: tuple[Socket, ...] = ()
         if contract.resource == Resource.STORE:
             store = next(s for s in release.stores if s.name == write.target)
             timers = tuple(t for t in release.timers if t.service in store.writers)
-        pending.append(Obligations(write, before[0], after[0], store, timers))
+            sockets = tuple(s for s in release.sockets if s.service in store.writers)
+        outstanding: tuple[Evidence, ...] = (Evidence.READBACK, Evidence.RECOVERY)
+        if sockets:
+            outstanding += (Evidence.SOCKET_QUIESCENCE,)
+        pending.append(
+            Obligations(write, before[0], after[0], store, timers, sockets, outstanding)
+        )
     return tuple(pending)
 
 

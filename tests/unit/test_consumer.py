@@ -162,6 +162,36 @@ else:
         self.release.symlink_to(double)
         self.assertIn("linked", call(str(double), "plan"))
 
+    def test_socket_topology_is_static_only(self) -> None:
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        shutil.copytree(fixtures / "consumer", self.root / "ansible")
+        seed = self.release.read_text().replace("version: 2", "version: 3")
+        seed += "\nsockets: {api: {service: api, accept: true}, control: {service: maintenance, accept: false}}\n"
+        self.release.write_text(seed)
+        check = ["ansibler", "check", str(self.root), "-j"]
+        valid = json.loads(self.invoke(*check))
+        self.assertEqual(
+            [d["rule"] for d in valid["diagnostics"]], ["DEP004", "DEP006", "REF002"]
+        )
+        for old, new, rule in (
+            ("version: 3", "version: 2", "DEC001"),
+            (
+                "service: maintenance, accept: false",
+                "service: missing, accept: false",
+                "DEP005",
+            ),
+            ("accept: true", 'accept: "true"', "DEP005"),
+            (
+                "control: {service: maintenance, accept: false}",
+                "control: {service: maintenance, accept: true}",
+                "DEP005",
+            ),
+        ):
+            with self.subTest(new=new):
+                self.release.write_text(seed.replace(old, new))
+                report = json.loads(self.invoke(*check, code=1))
+                self.assertIn(rule, [d["rule"] for d in report["diagnostics"]])
+
     def test_schema_and_compatibility_boundary(self) -> None:
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
         result = json.loads(
