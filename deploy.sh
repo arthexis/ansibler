@@ -29,8 +29,13 @@ export ANSIBLE_CONFIG="$work/ansible.cfg" ANSIBLE_LOCAL_TEMP="$work/ansible-tmp"
 export ANSIBLE_COLLECTIONS_PATH="$work/collections" ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=false
 . "$root/bootstrap/controller.sh"
 prepare_ansible_controller "$root" "$root/wheelhouse" "$work"
+# Controller and installed product interpreter are independent: a stock
+# controller can run with a different CPython ABI than this wheelhouse.
+if ! target_python=$("$controller" -I -B "$root/bootstrap/controller_probe.py" --bootstrap "$root/wheelhouse"); then
+    echo 'No qualified Python interpreter for the product wheelhouse.' >&2; exit 2
+fi
 # The committed playbook owns installation and validates the private target.
 # Creating the default directory is the only local setup outside Ansible.
 [ -d "$target" ] || mkdir -p -- "$target"
-vars=$("$controller" -I -c 'import json,sys; print(json.dumps(dict(zip(("ansibler_target", "ansibler_wheel", "ansibler_wheelhouse"),sys.argv[1:],strict=True))))' "$target" "$wheel" "$root/wheelhouse")
+vars=$("$controller" -I -c 'import json,sys; print(json.dumps(dict(zip(("ansibler_target", "ansibler_wheel", "ansibler_wheelhouse", "ansibler_target_python"),sys.argv[1:],strict=True))))' "$target" "$wheel" "$root/wheelhouse" "$target_python")
 "$controller" -I -B -m ansible.cli.playbook -i localhost, "$root/ansible/install.yml" -e "$vars"

@@ -16,6 +16,7 @@
           - ansibler_wheelhouse is defined and ansibler_wheelhouse is abs
           - ansibler_wheel is defined and ansibler_wheel is abs
           - ansibler_wheel | basename is match('^ansibler-[^/]+[.]whl$')
+          - ansibler_target_python | default(ansible_playbook_python) is abs
 
     - name: Inspect target without following links
       ansible.builtin.stat:
@@ -47,7 +48,7 @@
       ansible.builtin.pip:
         requirements: "{{ ansibler_wheelhouse }}/requirements-runtime.txt"
         virtualenv: "{{ ansibler_target }}/venv"
-        virtualenv_command: "{{ ansible_playbook_python | quote }} -m venv"
+        virtualenv_command: "{{ ansibler_target_python | default(ansible_playbook_python) | quote }} -m venv"
         extra_args: >-
           --isolated --no-index --only-binary=:all: --require-hashes
           --find-links {{ ansibler_wheelhouse | quote }}
@@ -58,7 +59,7 @@
       ansible.builtin.pip:
         name: "{{ ansibler_wheel }}"
         virtualenv: "{{ ansibler_target }}/venv"
-        virtualenv_command: "{{ ansible_playbook_python | quote }} -m venv"
+        virtualenv_command: "{{ ansibler_target_python | default(ansible_playbook_python) | quote }} -m venv"
         extra_args: --no-index --isolated
       environment:
         PIP_CONFIG_FILE: /dev/null

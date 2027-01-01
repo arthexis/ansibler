@@ -2,7 +2,9 @@
 
 import os
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -72,12 +74,12 @@ class ControllerProbeTest(unittest.TestCase):
                 self.assertEqual(controller_probe.probe(lock), (None, (10, 11, 12, 13, 14)))
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12/3.13, ansible-core 2.21.7 and locked active dependencies",
+                "Python 3.12/3.13, ansible-core >= 2.16; offline fallback pins ansible-core 2.21.7",
             )
             lock.write_text("ansible-core==arbitrary-output")
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12/3.13 and the bundle's exact controller lock",
+                "Python 3.12/3.13, ansible-core >= 2.16; offline fallback uses the bundle lock",
             )
 
     def test_bootstrap_matches_wheelhouse_abi(self) -> None:
@@ -108,5 +110,27 @@ class ControllerProbeTest(unittest.TestCase):
             )
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12/3.13, ansible-core 2.21.7 and locked active dependencies",
+                "Python 3.12/3.13, ansible-core >= 2.16; offline fallback pins ansible-core 2.21.7",
             )
+
+    def test_runtime_policy_is_independent_of_development_lock(self) -> None:
+        modules = {
+            name: types.ModuleType(name)
+            for name in ("ansible", "ansible.cli", "ansible.cli.playbook", "ansible.cli.galaxy")
+        }
+        for version in ("2.16.3", "2.19.0"):
+            with (
+                patch.dict(sys.modules, modules),
+                patch("importlib.metadata.version", return_value=version),
+                patch.object(sys, "version_info", (3, 12)),
+            ):
+                exec(controller_probe.CHECK, {})
+        for version in ("2.14.0", "2.16.0rc1"):
+            with (
+                patch.dict(sys.modules, modules),
+                patch("importlib.metadata.version", return_value=version),
+                patch.object(sys, "version_info", (3, 12)),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                exec(controller_probe.CHECK, {})
+            self.assertEqual(stopped.exception.code, 12)

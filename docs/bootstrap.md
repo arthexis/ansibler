@@ -12,7 +12,9 @@ runs Ansible, interprets Jinja or installs packages.
    local target, with a qualified Python 3.12 or 3.13 and its venv support. The launcher
    reuses a compatible local Ansible controller when present,
    or installs a temporary controller from the offline wheelhouse; then calls
-   the existing playbook. No prior Ansibler, Git checkout or network is needed.
+   the existing playbook. The product venv independently selects a Python ABI
+   matching its wheelhouse, even when the controller uses another minor version.
+   No prior Ansibler, Git checkout or network is needed.
 3. Use that target's absolute CLI entry point to generate a fresh project.
 4. Compare the complete generated tree with the tracked `ansible/` tree.
    Regenerate twice. Paths, contents, inode numbers and modification times
@@ -72,8 +74,11 @@ the directory itself as blocking the whole scaffold.
 
 The standalone bundle ships `bootstrap/controller.sh` and
 `bootstrap/controller_probe.py`. The launcher checks the installed Ansible
-core and its active dependency closure against the bundle's existing exact
-lock using an isolated qualified interpreter. It checks the operator's
+core's runtime compatibility using an isolated qualified interpreter. A
+stable ansible-core 2.16 or newer with working native playbook and galaxy
+imports may be reused; the distribution's dependency versions need not match
+the development/parser wheel lock. The exact lock still controls parser/linting
+and the offline fallback. It checks the operator's
 explicitly selected local
 `ANSIBLER_CONTROLLER_PYTHON`, the detector interpreter, and PATH candidates, and can recognize an absolute Python shebang
 from an installed `ansible-playbook` without executing the launcher. If no
@@ -93,24 +98,21 @@ stderr and deployment continues. Normal reuse emits no journal warning.
 The fallback diagnosis names missing Ansible, unsupported Python,
 incompatible core or dependencies, or probe failure, and reports the exact
 core version required by the bundle. Only fixed diagnostic categories are
-logged, never candidate paths or raw exception output. The native bundle CI
-also exercises stock distribution controllers in disconnected containers:
-Ubuntu 24.04 Noble (Python 3.12/core 2.16), Debian 12 Bookworm (Python
-3.11/core 2.14) and Debian 13 Trixie (Python 3.13/core 2.19). Each profile
-must be rejected and the same offline playbook must succeed twice with the
-second run unchanged. The package version and Python version are recorded
+logged, never candidate paths or raw exception output. The existing native bundle CI exercises stock distribution controllers in
+disconnected containers: Ubuntu 24.04 Noble (Python 3.12/core 2.16) and
+Debian 13 Trixie (Python 3.13/core 2.19) use their installed runtimes;
+Debian 12 Bookworm (Python 3.11/core 2.14) takes the offline fallback.
+The same playbook must succeed twice with the second run unchanged. The package version and Python version are recorded
 before and after; no system package is modified. The separate positive reuse
 fixture installs just the exact core dependency closure, without Ansibler or
 ansible-lint, and the real launcher must reuse it without a journal warning.
 
-None of those stock packages meets the locked maintained core
-profile and exact active dependencies. This is a negative qualification,
-not an assertion that a stock distro package is supported. A separately
-administered compatible controller is supported without installing Ansibler.
-A different distro or controller must be qualified with its dependency
-closure and maintained source before changing the compatibility contract.
-The maintained core pin changes the exact wheel lock; no range is silently
-accepted. See the
+Runtime reuse is intentionally separate from the maintained development
+core pin. A compatible installed runtime can be used without installing
+Ansibler; incompatible or missing runtimes fall back to the reviewed offline
+bundle. No additional per-distribution CI workflow is required. Individual
+consumer deployments retain their normal validation and fail-closed recovery.
+The maintained development core pin still changes the exact wheel lock. See the
 [Ubuntu package record](https://packages.ubuntu.com/noble/ansible-core)
 and [upstream lifecycle matrix](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html).
 
@@ -145,7 +147,9 @@ CI requirements, package dependency metadata, and static parser pins;
 in `requirements-ci-tools.txt`. Do not edit derived runtime versions.
 
 Deployment discovery runs with a stock Python 3.11+ interpreter; compatible
-controllers use qualified Python 3.12 or 3.13 and the exact runtime lock.
+controllers use qualified Python 3.12 or 3.13. The installed runtime may use
+stable core 2.16 or newer; development and bundled fallback use the exact
+runtime lock.
 Wheelhouses are built for their native Python ABI and architecture, not
 interchangeable across platforms. An explicitly specified
 `ANSIBLER_CONTROLLER_PYTHON` (absolute path) need not be on PATH. Unqualified
