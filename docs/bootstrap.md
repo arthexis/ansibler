@@ -82,3 +82,8 @@ venv fallback remains. A private temporary HOME, config and bundled
 collections are used in both paths. No system package is installed or
 changed to make reuse work. This is local compatibility, not a new
 authorization layer. Only the consumer's own installed files persist.
+
+The fallback emits one local `user.warning` message via `logger` (tag
+`ansibler`) per invocation, recommending a compatible installed Ansible.
+If no local journal/syslog endpoint is available, the warning remains on
+stderr and deployment continues. Normal reuse emits no journal warning.
