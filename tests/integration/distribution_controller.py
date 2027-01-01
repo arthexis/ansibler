@@ -10,9 +10,9 @@ from typing import TypedDict, cast
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
-    "noble": ("/usr/bin/python3.12", [3, 12], "2.16.", "Ansible core version incompatible"),
+    "noble": ("/usr/bin/python3.12", [3, 12], "2.16.", None),
     "bookworm": ("/usr/bin/python3", [3, 11], "2.14.", "Python version unsupported"),
-    "trixie": ("/usr/bin/python3", [3, 13], "2.19.", "Ansible core version incompatible"),
+    "trixie": ("/usr/bin/python3", [3, 13], "2.19.", None),
 }
 
 
@@ -64,9 +64,13 @@ def main() -> None:
             )
             print(completed.stdout)
             print(completed.stderr)
-            assert reason in completed.stderr
-            assert "using bundled wheels temporarily" in completed.stderr
-            assert "Required: Python 3.12/3.13, ansible-core 2.21.7" in completed.stderr
+            if reason is None:
+                assert "compatible installed environment" in completed.stderr
+                assert "using bundled wheels temporarily" not in completed.stderr
+            else:
+                assert reason in completed.stderr
+                assert "using bundled wheels temporarily" in completed.stderr
+                assert "ansible-core >= 2.16" in completed.stderr
             if run == 1:
                 assert "changed=0" in completed.stdout
         subprocess.run([str(target / "venv/bin/ansibler"), "--version"], check=True)

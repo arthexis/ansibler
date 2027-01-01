@@ -166,7 +166,7 @@ jobs:
           test "$(cat BUILD.REVISION)" = "$(git rev-parse HEAD)"
           sha256sum --strict -c BUILD.SHA256
           cmp requirements-runtime.txt wheelhouse/requirements-runtime.txt
-      - name: Qualify fallback with stock distribution Ansible
+      - name: Exercise installed and fallback distribution controllers
         shell: bash
         env:
           PROFILE: ${{ matrix.profile }}
