@@ -73,6 +73,7 @@ backup_sha256:
   returned: success
 """
 
+
 def require(ok: bool) -> None:
     if not ok:
         raise ValueError("snapshot_contract")
