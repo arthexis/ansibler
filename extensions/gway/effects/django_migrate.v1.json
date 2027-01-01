@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "fqcn": "ansibler.gway.django_migrate",
+  "version": "0.2.0",
+  "operations": [
+    {"name": "plan", "resource": "store", "effect": "observe", "phases": ["pre_cut", "cut", "post_cut"], "requires": [], "after": []},
+    {"name": "migrate", "resource": "store", "effect": "write", "phases": ["cut"], "requires": ["fenced", "quiesced", "backup"], "after": ["plan"]},
+    {"name": "verify", "resource": "store", "effect": "observe", "phases": ["post_cut"], "requires": [], "after": []}
+  ]
+}

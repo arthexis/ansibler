@@ -19,7 +19,7 @@ jobs:
       - name: Prepare tools
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-ci.txt
+          .venv/bin/python -m pip install -r requirements-ci.txt -r requirements-django-test.txt
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Check formatting and types
         run: |
