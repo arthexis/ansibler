@@ -1,7 +1,7 @@
 ---
 namespace: ansibler
 name: gway
-version: 0.2.0
+version: 0.3.0
 authors:
   - Ansibler contributors
 readme: README.md

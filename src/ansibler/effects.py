@@ -15,6 +15,7 @@ from .model import Graph, Span
 class Resource(StrEnum):
     SERVICE = "service"
     STORE = "store"
+    BACKUP = "backup"
     TIMER = "timer"
 
 
@@ -133,6 +134,8 @@ def _contract(pin: Pin, raw: object) -> Contract:
         _require(phases == ("cut",) and Condition.FENCED in conditions)
         if resource == Resource.STORE:
             _require({Condition.QUIESCED, Condition.BACKUP} <= set(conditions))
+        if resource == Resource.BACKUP:
+            _require(Condition.QUIESCED in conditions and Condition.BACKUP not in conditions)
     return Contract(
         pin,
         _name(item["name"]),
@@ -186,7 +189,7 @@ def _selection(raw: bytes, catalog: tuple[Contract, ...]) -> dict[tuple[str, str
 
 
 def _targets(release: Release, kind: Resource) -> set[str]:
-    if kind == Resource.STORE:
+    if kind in (Resource.STORE, Resource.BACKUP):
         return {s.name for s in release.stores}
     if kind == Resource.SERVICE:
         return {s.name for s in release.services}

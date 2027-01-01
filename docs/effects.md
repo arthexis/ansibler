@@ -172,3 +172,12 @@ requested generation became effective.
 3. Exercise the installed pair offline, including stale evidence, failed
    readback and uncertain outcomes. Runtime fence, recovery and CAS evidence
    remain separate. Production adoption requires its own review.
+
+### Backup effects
+
+A backup names a declared store with resource kind `backup`. A backup write
+is a cut-phase operation requiring fencing and writer quiescence, but must
+not require an existing backup (that would be circular). The same store's
+writer, timer and socket obligations are retained. A store mutation still
+requires fencing, quiescence and independently verified backup evidence;
+the static presence of a backup operation never proves that evidence.

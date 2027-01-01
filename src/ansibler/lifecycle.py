@@ -74,7 +74,7 @@ def _obligations(
         store = None
         timers: tuple[Timer, ...] = ()
         sockets: tuple[Socket, ...] = ()
-        if contract.resource == Resource.STORE:
+        if contract.resource in (Resource.STORE, Resource.BACKUP):
             store = next(s for s in release.stores if s.name == write.target)
             timers = tuple(t for t in release.timers if t.service in store.writers)
             sockets = tuple(s for s in release.sockets if s.service in store.writers)

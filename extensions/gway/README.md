@@ -114,3 +114,23 @@ It installs the Galaxy collection into a private fixture and verifies
 native forward migration, read-only planning/check mode, retained data,
 idempotence, stale/missing evidence, cooperative lock contention, and
 uncertain failure with a failing migration. No real deployment is involved.
+
+### Standalone SQLite snapshot (collection 0.3.0)
+
+`ansibler.gway.sqlite_snapshot` retains an independently observed before-image
+digest under the same cooperative store lock, after the controller has fenced
+and stopped all writers. `plan` and check mode never create destination files.
+`backup` creates an owner-private, exclusive, byte-for-byte copy, verifies both
+images and synchronizes the file and directory. An identical existing backup
+is rechecked without replacement; a conflicting or incomplete backup is
+retained and refused. `verify` checks the pinned backup after the database
+has changed. A partial result requires reconciliation, not automatic retry.
+
+This contract supports standalone DELETE-mode SQLite only, at most 1 GiB. WAL,
+SHM and rollback sidecars, symlinks, non-private ownership, and wrong digests
+are refused. The byte check cannot establish integrity, authoritatively detect
+uncooperative writers, or certify application recovery; those remain separate
+controller obligations. The native Django migration plan and verification
+supply independent database checks, not an implicit authorization. The prior
+Django module descriptor remains version 0.2.0; collection archive 0.3.0
+includes it unchanged.
