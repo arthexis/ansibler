@@ -86,14 +86,25 @@ def analyze(
 ) -> Analysis:
     """Compare every hook in declaration order. Return all independent policy findings."""
     release = authority.release
-    declarations = [a.declaration for a in graph.artifacts if a.kind == "declaration"]
-    if declarations != [release] or set(references) != {h.path for h in release.hooks}:
-        raise InvalidEffect("LIFE001")
     # Implicit migration hooks are appended outside phase order by the decoder.
     # A future adapter must establish their position relative to explicit cut tasks.
     phases = [h.phase for h in release.hooks]
     if release.migrations or phases != sorted(phases, key=PHASES.index):
         raise InvalidEffect("LIFE004")
+    return _compare(graph, authority, descriptors, references, graph)
+
+
+def _compare(
+    graph: Graph,
+    authority: Authority,
+    descriptors: dict[Pin, bytes],
+    references: dict[str, bytes],
+    original: Graph,
+) -> Analysis:
+    release = authority.release
+    declarations = [a.declaration for a in graph.artifacts if a.kind == "declaration"]
+    if declarations != [release] or set(references) != {h.path for h in release.hooks}:
+        raise InvalidEffect("LIFE001")
     pins = {s.pin for s in authority.steps}
     if not pins or pins != descriptors.keys() or len({p.fqcn for p in pins}) != len(pins):
         raise InvalidEffect("LIFE001")
@@ -108,4 +119,4 @@ def analyze(
     if tuple(steps) != authority.steps:
         raise InvalidEffect("LIFE002")
     items = tuple(observations)
-    return Analysis(check(graph), items, _obligations(release, items))
+    return Analysis(check(original), items, _obligations(release, items))
