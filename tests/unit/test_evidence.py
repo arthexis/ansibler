@@ -176,7 +176,7 @@ class Evidence(unittest.TestCase):
                 "ansible-galaxy",
                 "collection",
                 "install",
-                "./ansibler-lifecycle-0.8.1.tar.gz",
+                "./ansibler-lifecycle-0.8.2.tar.gz",
                 "--offline",
                 "-p",
                 tmp,
