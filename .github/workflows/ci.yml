@@ -23,9 +23,10 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Check formatting and types
         run: |
-          ruff format --check src tests collection/plugins
-          ruff check src tests collection/plugins
+          ruff format --check src tests collection/plugins bootstrap
+          ruff check src tests collection/plugins bootstrap
           mypy
+          mypy bootstrap
           ruff format --check extensions/gway/plugins
           ruff check extensions/gway/plugins
           mypy extensions/gway/plugins
@@ -52,7 +53,7 @@ jobs:
           python tests/integration/bootstrap.py dist/*.whl
           git diff --exit-code -- ansible
       - name: Package the tested standalone deployment bundle
-        run: tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh ansible/install.yml dist/*.whl wheelhouse
+        run: tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py ansible/install.yml dist/*.whl wheelhouse
       - uses: actions/upload-artifact@v4
         with:
           name: ansibler-deploy-linux-x86_64
