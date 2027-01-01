@@ -80,6 +80,19 @@ class ContractTests(unittest.TestCase):
 """)
         self.assertEqual(graph.diagnostics, ())
 
+    def test_debug_preserves_structured_literal_messages(self) -> None:
+        result = self.check("""- ansible.builtin.debug:
+    msg: {status: ready, runtime_verified: false}
+- ansible.builtin.debug:
+    msg: [ready, 42]
+- ansible.builtin.debug: {msg: ready}
+""")
+        self.assertEqual(result.diagnostics, ())
+        rejected = self.check("- ansible.builtin.fail: {msg: {status: failed}}")
+        self.assertEqual(
+            [d.rule for d in rejected.diagnostics if d.level == "error"], ["MOD004"]
+        )
+
     def test_literal_errors(self) -> None:
         for spec, rule in [
             ("stat: {path: /a, name: /b}", "MOD006"),
