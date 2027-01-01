@@ -9,8 +9,8 @@ runs Ansible, interprets Jinja or installs packages.
 
 1. Prepare a fresh wheelhouse with the reviewed runtime lock. Build the wheel and source distribution from the seed.
 2. Run the committed `deploy.sh` from the exported bundle on a disposable
-   local target, with only Python 3.12 and its venv support. The launcher
-   reuses a compatible local Python 3.12 Ansible controller when present,
+   local target, with a qualified Python 3.12 or 3.13 and its venv support. The launcher
+   reuses a compatible local Ansible controller when present,
    or installs a temporary controller from the offline wheelhouse; then calls
    the existing playbook. No prior Ansibler, Git checkout or network is needed.
 3. Use that target's absolute CLI entry point to generate a fresh project.
@@ -73,9 +73,9 @@ the directory itself as blocking the whole scaffold.
 The standalone bundle ships `bootstrap/controller.sh` and
 `bootstrap/controller_probe.py`. The launcher checks the installed Ansible
 core and its active dependency closure against the bundle's existing exact
-lock using an isolated Python 3.12 interpreter. It checks the default Python
-first (or the operator's explicitly selected local
-`ANSIBLER_CONTROLLER_PYTHON`), and can recognize an absolute Python shebang
+lock using an isolated qualified interpreter. It checks the operator's
+explicitly selected local
+`ANSIBLER_CONTROLLER_PYTHON`, the detector interpreter, and PATH candidates, and can recognize an absolute Python shebang
 from an installed `ansible-playbook` without executing the launcher. If no
 compatible interpreter is available, the existing hash-verified offline
 venv fallback remains. A private temporary HOME, config and bundled
@@ -103,7 +103,7 @@ before and after; no system package is modified. The separate positive reuse
 fixture installs just the exact core dependency closure, without Ansibler or
 ansible-lint, and the real launcher must reuse it without a journal warning.
 
-None of those stock packages meets the supported Python 3.12/core 2.21.7
+None of those stock packages meets the locked maintained core
 profile and exact active dependencies. This is a negative qualification,
 not an assertion that a stock distro package is supported. A separately
 administered compatible controller is supported without installing Ansibler.
@@ -135,3 +135,23 @@ and run concurrently with their own offline environments. Their commands
 and assertions are retained. Only after every shard succeeds does the
 existing bootstrap gate publish the independently checked deployment
 bundle under its original artifact name.
+
+### Controller platform and pin policy
+
+`requirements-runtime.txt` is the canonical controller/parser version and wheel
+hash lock. `python bootstrap/sync_pins.py` regenerates the runtime part of the
+CI requirements, package dependency metadata, and static parser pins;
+`--check` validates these in CI. Only independent test/build tools are pinned
+in `requirements-ci-tools.txt`. Do not edit derived runtime versions.
+
+Deployment discovery runs with a stock Python 3.11+ interpreter; compatible
+controllers use qualified Python 3.12 or 3.13 and the exact runtime lock.
+Wheelhouses are built for their native Python ABI and architecture, not
+interchangeable across platforms. An explicitly specified
+`ANSIBLER_CONTROLLER_PYTHON` (absolute path) need not be on PATH. Unqualified
+distribution Ansible is not modified. Missing qualified Python is reported
+before starting the playbook or writing to the target. Debian 12 ARM64
+requires a separately managed maintained Python 3.12/3.13 interpreter with
+venv; the wheel fallback does not supply CPython itself. Debian 13 ARM64 can
+use its native Python 3.13 with the corresponding wheels. These are
+qualification targets, not authorization to install system packages.

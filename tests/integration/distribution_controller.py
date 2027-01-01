@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
     "noble": ("/usr/bin/python3.12", [3, 12], "2.16.", "Ansible core version incompatible"),
     "bookworm": ("/usr/bin/python3", [3, 11], "2.14.", "Python version unsupported"),
-    "trixie": ("/usr/bin/python3", [3, 13], "2.19.", "Python version unsupported"),
+    "trixie": ("/usr/bin/python3", [3, 13], "2.19.", "Ansible core version incompatible"),
 }
 
 
@@ -66,7 +66,7 @@ def main() -> None:
             print(completed.stderr)
             assert reason in completed.stderr
             assert "using bundled wheels temporarily" in completed.stderr
-            assert "Required: Python 3.12, ansible-core 2.21.7" in completed.stderr
+            assert "Required: Python 3.12/3.13, ansible-core 2.21.7" in completed.stderr
             if run == 1:
                 assert "changed=0" in completed.stdout
         subprocess.run([str(target / "venv/bin/ansibler"), "--version"], check=True)

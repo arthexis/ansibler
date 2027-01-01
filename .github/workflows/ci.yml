@@ -19,6 +19,7 @@ jobs:
       - name: Prepare the common wheel set once
         run: |
           set -euo pipefail
+          python bootstrap/sync_pins.py --check
           python -m pip download --only-binary=:all: -r requirements-ci.txt -r requirements-django-test.txt -d ci-wheelhouse
           python -m venv .venv
           .venv/bin/python -m pip install --isolated --no-index --only-binary=:all: --find-links ci-wheelhouse -r requirements-ci.txt -r requirements-django-test.txt
@@ -189,10 +190,80 @@ jobs:
           DOCKER
           docker run --rm --network none --cap-drop ALL "ansibler-distribution-$PROFILE" python3.12 -B tests/integration/distribution_controller.py "$PROFILE"
 
+  bootstrap-native-platforms:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: bookworm
+            runner: ubuntu-24.04-arm
+            image: debian:bookworm
+            python: "3.12"
+          - profile: trixie
+            runner: ubuntu-24.04-arm
+            image: debian:trixie
+            python: "3.13"
+          - profile: trixie
+            runner: ubuntu-24.04
+            image: debian:trixie
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Prepare exact native wheels
+        run: |
+          python bootstrap/sync_pins.py --check
+          python -m pip install -r requirements-ci.txt
+          python -m build --no-isolation
+          python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
+          cp requirements-runtime.txt wheelhouse/
+      - name: Qualify native installation
+        env:
+          PROFILE: ${{ matrix.profile }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/native-deploy-export"
+          mkdir -p "$bundle/tests/integration"
+          cp -r deploy.sh bootstrap ansible dist wheelhouse "$bundle/"
+          cp tests/integration/native_controller.py "$bundle/tests/integration/"
+          if test "$PROFILE" = bookworm; then
+            # Model a separately managed interpreter, without placing it in PATH.
+            # The stock-only negative test runs with /usr/bin:/bin.
+            docker build --build-arg BASE="$IMAGE" -t ansibler-native -f - "$bundle" <<'DOCKER'
+          FROM python:3.12-bookworm AS managed
+          FROM debian:bookworm
+          RUN apt-get update -qq && apt-get install -yq --no-install-recommends ansible-core python3-venv libssl3 libsqlite3-0 libexpat1 libbz2-1.0 liblzma5 libffi8 zlib1g libreadline8 libncursesw6 libuuid1 && apt clean
+          COPY --from=managed /usr/local /usr/local
+          RUN ldconfig
+          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
+          COPY --chown=10001:10001 . /lab/
+          USER fixture
+          WORKDIR /lab
+          DOCKER
+          else
+            docker build --build-arg BASE="$IMAGE" -t ansibler-native -f - "$bundle" <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update -qq && apt-get install -yq --no-install-recommends ansible-core python3-venv && apt clean
+          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
+          COPY --chown=10001:10001 . /lab/
+          USER fixture
+          WORKDIR /lab
+          DOCKER
+          fi
+          docker run --rm --network none --cap-drop ALL ansibler-native /usr/bin/python3 -B tests/integration/native_controller.py "$PROFILE"
+
   # Retain the existing check name as a fail-closed join for all former
   # bootstrap checks. A failed/skipped shard must not produce a green gate.
   bootstrap:
-    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native, bootstrap-distribution]
+    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native, bootstrap-distribution, bootstrap-native-platforms]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -204,6 +275,7 @@ jobs:
           INTEGRATION: ${{ needs.bootstrap-integration.result }}
           NATIVE: ${{ needs.bootstrap-native.result }}
           DISTRIBUTION: ${{ needs.bootstrap-distribution.result }}
+          NATIVE_PLATFORMS: ${{ needs.bootstrap-native-platforms.result }}
         run: |
           set -euo pipefail
           test "$PREPARE" = success
@@ -211,6 +283,7 @@ jobs:
           test "$INTEGRATION" = success
           test "$NATIVE" = success
           test "$DISTRIBUTION" = success
+          test "$NATIVE_PLATFORMS" = success
       - uses: actions/download-artifact@v4
         with:
           name: ansibler-deploy-candidate
@@ -239,8 +312,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/probe"
           source "$RUNNER_TEMP/probe/bin/activate"
-          grep -vE '^(ansible-core|ansible-lint)==' requirements-ci.txt > "$RUNNER_TEMP/constraints.txt"
-          python -m pip install -c "$RUNNER_TEMP/constraints.txt" ansible-core==2.21.7 ansible-lint==26.11.1
+          python -m pip install -c requirements-ci.txt ansible-core ansible-lint
           ansible-playbook -i localhost, --syntax-check tests/fixtures/local/site.yml
           ansible-lint --offline ansible/install.yml
           python -I -B -m ansible.cli.doc --json ansible.builtin.command > "$RUNNER_TEMP/command.json"

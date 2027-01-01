@@ -72,10 +72,41 @@ class ControllerProbeTest(unittest.TestCase):
                 self.assertEqual(controller_probe.probe(lock), (None, (10, 11, 12, 13, 14)))
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12, ansible-core 2.21.7 and locked active dependencies",
+                "Python 3.12/3.13, ansible-core 2.21.7 and locked active dependencies",
             )
             lock.write_text("ansible-core==arbitrary-output")
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12 and the bundle's exact controller lock",
+                "Python 3.12/3.13 and the bundle's exact controller lock",
+            )
+
+    def test_bootstrap_matches_wheelhouse_abi(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            python = work / "python"
+            python.touch()
+            (work / "sample-1-cp313-cp313-manylinux_2_17_aarch64.whl").touch()
+            with (
+                patch.object(controller_probe, "candidates", return_value=[python]),
+                patch(
+                    "bootstrap.controller_probe.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 0),
+                ) as run,
+            ):
+                self.assertEqual(controller_probe.bootstrap(work), python)
+                self.assertIn("((3, 13),)", run.call_args.args[0][-1])
+
+    def test_multiple_hashes_share_a_single_version(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "lock"
+            lock.write_text(
+                "ansible-core==2.21.7 --hash=sha256:"
+                + "a" * 64
+                + " --hash=sha256:"
+                + "b" * 64
+                + "\n"
+            )
+            self.assertEqual(
+                controller_probe.expected_profile(lock),
+                "Python 3.12/3.13, ansible-core 2.21.7 and locked active dependencies",
             )

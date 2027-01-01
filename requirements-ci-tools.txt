@@ -1,0 +1,7 @@
+# Independent CI-only build and test tools.
+build==1.3.0
+mypy==1.18.2
+pyproject_hooks==1.3.3
+ruff==0.14.8
+setuptools==80.9.0
+wheel==0.45.1
