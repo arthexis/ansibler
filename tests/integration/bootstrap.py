@@ -75,6 +75,10 @@ def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
     warnings = journal.read_text().splitlines()
     assert len(warnings) == 2 and all("user.warning -t ansibler" in row for row in warnings)
     assert all("bundled wheels temporarily" in row for row in warnings)
+    assert all(
+        "Ansible core missing" in row and "Required: Python 3.12, ansible-core" in row
+        for row in warnings
+    )
     compatible = dict(env, ANSIBLER_CONTROLLER_PYTHON=sys.executable)
     reused = subprocess.run(
         command, env=compatible, cwd=work, check=True, capture_output=True, text=True
