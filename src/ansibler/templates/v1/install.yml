@@ -44,22 +44,64 @@
             not ansibler_environment.stat.exists or
             (ansibler_environment.stat.isdir and ansibler_environment.stat.uid == ansible_facts['user_uid'])
 
+    # Ansible 2.14's pip module imports pkg_resources from the controller,
+    # which is optional on minimal Bookworm and removed from newer setuptools.
+    # Use target-pip's structured report rather than that controller dependency.
+    - name: Create the private product virtual environment
+      ansible.builtin.command:
+        argv:
+          - "{{ ansibler_target_python | default(ansible_playbook_python) }}"
+          - -I
+          - -m
+          - venv
+          - "{{ ansibler_target }}/venv"
+        creates: "{{ ansibler_target }}/venv/bin/python"
+
     - name: Install the pinned parser dependencies from verified local wheels
-      ansible.builtin.pip:
-        requirements: "{{ ansibler_wheelhouse }}/requirements-runtime.txt"
-        virtualenv: "{{ ansibler_target }}/venv"
-        virtualenv_command: "{{ ansibler_target_python | default(ansible_playbook_python) | quote }} -m venv"
-        extra_args: >-
-          --isolated --no-index --only-binary=:all: --require-hashes
-          --find-links {{ ansibler_wheelhouse | quote }}
+      ansible.builtin.command:
+        argv:
+          - "{{ ansibler_target }}/venv/bin/python"
+          - -I
+          - -m
+          - pip
+          - install
+          - --disable-pip-version-check
+          - --isolated
+          - --no-index
+          - "--only-binary=:all:"
+          - --require-hashes
+          - --find-links
+          - "{{ ansibler_wheelhouse }}"
+          - --quiet
+          - --report
+          - "-"
+          - -r
+          - "{{ ansibler_wheelhouse }}/requirements-runtime.txt"
       environment:
         PIP_CONFIG_FILE: /dev/null
+      register: ansibler_dependencies
+      changed_when: >-
+        ansibler_dependencies.rc == 0 and
+        ((ansibler_dependencies.stdout | from_json).install | length > 0)
 
     - name: Install the trusted wheel in a dedicated virtual environment
-      ansible.builtin.pip:
-        name: "{{ ansibler_wheel }}"
-        virtualenv: "{{ ansibler_target }}/venv"
-        virtualenv_command: "{{ ansibler_target_python | default(ansible_playbook_python) | quote }} -m venv"
-        extra_args: --no-index --isolated
+      ansible.builtin.command:
+        argv:
+          - "{{ ansibler_target }}/venv/bin/python"
+          - -I
+          - -m
+          - pip
+          - install
+          - --disable-pip-version-check
+          - --isolated
+          - --no-index
+          - --quiet
+          - --report
+          - "-"
+          - "{{ ansibler_wheel }}"
       environment:
         PIP_CONFIG_FILE: /dev/null
+      register: ansibler_product
+      changed_when: >-
+        ansibler_product.rc == 0 and
+        ((ansibler_product.stdout | from_json).install | length > 0)

@@ -11,7 +11,7 @@ from typing import TypedDict, cast
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
     "noble": ("/usr/bin/python3.12", [3, 12], "2.16.", None),
-    "bookworm": ("/usr/bin/python3", [3, 11], "2.14.", "Python version unsupported"),
+    "bookworm": ("/usr/bin/python3", [3, 11], "2.14.", None),
     "trixie": ("/usr/bin/python3", [3, 13], "2.19.", None),
 }
 
@@ -58,19 +58,19 @@ def main() -> None:
                 [str(ROOT / "deploy.sh"), str(target)],
                 cwd=work,
                 env=env,
-                check=True,
                 capture_output=True,
                 text=True,
             )
             print(completed.stdout)
             print(completed.stderr)
+            assert completed.returncode == 0, completed.stderr
             if reason is None:
                 assert "compatible installed environment" in completed.stderr
                 assert "using bundled wheels temporarily" not in completed.stderr
             else:
                 assert reason in completed.stderr
                 assert "using bundled wheels temporarily" in completed.stderr
-                assert "ansible-core >= 2.16" in completed.stderr
+                assert "ansible-core >= 2.14" in completed.stderr
             if run == 1:
                 assert "changed=0" in completed.stdout
         subprocess.run([str(target / "venv/bin/ansibler"), "--version"], check=True)

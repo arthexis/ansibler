@@ -20,6 +20,10 @@ prepare_ansible_controller() {
         printf '%s\n' 'Ansible controller: compatible installed environment' >&2
     else
         detail=${controller:-'controller probe failed. Consult the bundle controller lock.'}
+        if [ ! -f "$lock" ]; then
+            printf 'No compatible installed Ansible controller and no offline wheel bundle. %s\n' "$detail" >&2
+            return 1
+        fi
         if ! bootstrap_python=$("$detector" -I -B "$bundle_root/bootstrap/controller_probe.py" --bootstrap "$wheelhouse"); then
             printf 'No qualified Python interpreter for the offline controller. %s\n' "$detail" >&2
             printf '%s\n' 'Provide a supported interpreter with venv via ANSIBLER_CONTROLLER_PYTHON; no host packages were changed.' >&2

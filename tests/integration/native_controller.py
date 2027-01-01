@@ -27,16 +27,11 @@ def main() -> None:
             assert not target.exists()
             env["ANSIBLER_CONTROLLER_PYTHON"] = "/usr/local/bin/python3.12"
         for run in range(2):
-            result = subprocess.run(
-                command, env=env, capture_output=True, text=True, check=True
-            )
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
             print(result.stdout, result.stderr)
-            if profile == "bookworm":
-                assert "using bundled wheels temporarily" in result.stderr
-                assert "isolated offline environment" in result.stderr
-            else:
-                assert "compatible installed environment" in result.stderr
-                assert "using bundled wheels temporarily" not in result.stderr
+            assert result.returncode == 0, result.stderr
+            assert "compatible installed environment" in result.stderr
+            assert "using bundled wheels temporarily" not in result.stderr
             if run:
                 assert "changed=0" in result.stdout
         subprocess.run([str(target / "venv/bin/ansibler"), "--version"], check=True)
