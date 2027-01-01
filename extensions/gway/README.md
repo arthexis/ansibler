@@ -69,3 +69,48 @@ the private R9b recheck even on an apparent no-op.
 Synthetic tests complement the real CLI with malformed output and unavailable
 evidence. A5 still needs owner-side integration, restart and explicit rollback
 registration before consumer adoption.
+
+## Django migrations (0.2.0)
+
+`ansibler.gway.django_migrate` provides a reusable, local Django adapter.
+The application supplies its reviewed project root, settings module and
+Django virtual environment (the Ansible Python interpreter); the installer
+owns the private database, backup, and existing cooperative lock. This
+increment supports a single existing standalone SQLite database and
+forward migrations only; no implicit database creation, WAL migration,
+other backends, routers or configurable management commands.
+
+- `plan` (also Ansible check mode) uses Django's native migration loader
+  against a read-only SQLite connection and returns the graph/plan digest,
+  database digest and pending count. It does not run the management command.
+- `migrate` compares both independently retained digests with current
+  evidence under the existing lock. With a nonempty plan it verifies a
+  separate byte-exact backup and its integrity, invokes the native Django
+  migration command (including framework migration signals), then observes
+  that no migrations remain and checks SQLite integrity. With an empty
+  reviewed plan it is a no-op. It does not restore a database automatically.
+- `verify` is read-only and refuses while migrations remain.
+
+Only use a trusted, stationary installed release and interpreter. The
+controller must separately establish and retain actual service/timer
+quiescence, application-specific initialization safety, release provenance,
+backup custody and the durable attempt/receipt. The cooperative lock
+serializes adapter calls, not other applications. Trusted settings and
+migration code must not perform unrelated effects on import. The module
+does not certify these external facts. Do not retry a mutation with an
+uncertain outcome; reconcile the database and receipt first. Use `no_log`
+on the task. Raw exceptions, SQL and migration output are not returned.
+
+The typed effect descriptor in effects/django_migrate.v1.json describes
+a store observation in plan/verify and a write in cut requiring fencing,
+quiescence and backup. Its existence does not grant phase admission.
+An independently pinned controller, argument binding and installed
+lifecycle integration remain prerequisites. Arthexis #983 will exercise
+the complete application-owned lifecycle; this module does not replace
+the production installer by itself.
+
+The PR-only bootstrap job uses pinned Django 5.2.12 in the test environment.
+It installs the Galaxy collection into a private fixture and verifies
+native forward migration, read-only planning/check mode, retained data,
+idempotence, stale/missing evidence, cooperative lock contention, and
+uncertain failure with a failing migration. No real deployment is involved.
