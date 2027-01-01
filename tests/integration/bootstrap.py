@@ -194,12 +194,12 @@ def verify_scan(target: Path, work: Path) -> None:
     assert subprocess.check_output(command, cwd=work) == output
     assert json.loads(output)["summary"] == {
         "files": 1,
-        "tasks": 7,
+        "tasks": 8,
         "errors": 0,
-        "unverified": 9,
+        "unverified": 12,
     }
     rules = [item["rule"] for item in json.loads(output)["diagnostics"]]
-    assert rules.count("TASK003") == 5 and rules.count("TASK002") == 4
+    assert rules.count("TASK003") == 7 and rules.count("TASK002") == 5
     assert snapshot(source) == before
 
     broken = shutil.copytree(source, work / "invalid")
