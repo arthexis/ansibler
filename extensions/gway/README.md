@@ -126,11 +126,14 @@ is rechecked without replacement; a conflicting or incomplete backup is
 retained and refused. `verify` checks the pinned backup after the database
 has changed. A partial result requires reconciliation, not automatic retry.
 
-This contract supports standalone DELETE-mode SQLite only, at most 1 GiB. WAL,
+This contract supports standalone DELETE-mode SQLite only. The 0.3.1 archive
+removes fixed database-size ceilings from both snapshot and Django migration.
+Image verification streams bytes and a new backup checks available storage.
+SQLite, filesystem and caller runtime limits still apply. WAL,
 SHM and rollback sidecars, symlinks, non-private ownership, and wrong digests
 are refused. The byte check cannot establish integrity, authoritatively detect
 uncooperative writers, or certify application recovery; those remain separate
 controller obligations. The native Django migration plan and verification
 supply independent database checks, not an implicit authorization. The prior
-Django module descriptor remains version 0.2.0; collection archive 0.3.0
-includes it unchanged.
+Django module descriptor remains version 0.2.0; collection archive 0.3.1
+changes the implementation, not its effects contract.

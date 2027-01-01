@@ -13,6 +13,7 @@ import unittest
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from collection.plugins.modules.sqlite_migrate import Preparation
@@ -23,6 +24,11 @@ MODULE = "ansibler.lifecycle.sqlite_migrate"
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def sha_path(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class BackupTests(unittest.TestCase):
@@ -320,7 +326,7 @@ sys.exit(1)
         manifest.update(
             schema="sqlite-v2",
             revision="e" * 64,
-            source_sha256=sha(self.db.read_bytes()),
+            source_sha256=sha_path(self.db),
             target=3,
         )
         (self.store / "later.sql").write_text(sql)
@@ -332,6 +338,40 @@ sys.exit(1)
 
     def migrate(self) -> None:
         Preparation().run(str(self.store), self.pin, ATTEMPT, "migrate", False)
+
+    def test_streaming_migrate_and_restore_over_previous_limit(self) -> None:
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TABLE payload(data BLOB)")
+            db.executemany("INSERT INTO payload VALUES(zeroblob(1048576))", [()] * 80)
+            db.commit()
+        self.assertGreater(self.db.stat().st_size, 80 * 1024 * 1024)
+        self.upgrade()
+        original = sha_path(self.db)
+        self.migrate()
+        receipt = json.loads((self.guard / "migration.json").read_bytes())
+        self.assertEqual(receipt["source_sha256"], original)
+        self.assertEqual(receipt["final_sha256"], sha_path(self.db))
+        backup = self.dest / ATTEMPT / "backup.sqlite"
+        self.assertEqual(receipt["backup_sha256"], sha_path(backup))
+        approval = self.ticket(sha_path(self.db), True)
+        self.assertEqual(self.recover(approval, True), "restored_fenced")
+        self.assertEqual(sha_path(self.db), receipt["backup_sha256"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM payload").fetchone(), (80,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+
+    def test_insufficient_capacity_refuses_without_reservation(self) -> None:
+        before = self.snapshot()
+        with (
+            patch(
+                "collection.plugins.modules.sqlite_migrate.shutil.disk_usage",
+                return_value=SimpleNamespace(free=0),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            self.backup()
+        self.assertFalse(self.guard.exists())
+        self.assertEqual(self.snapshot(), before)
 
     def test_migration_admission(self) -> None:
         with self.assertRaises(ValueError):
@@ -661,7 +701,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-lifecycle-0.8.1.tar.gz",
+            "./ansibler-lifecycle-0.8.2.tar.gz",
             "--offline",
             "-p",
             str(self.root),
@@ -802,7 +842,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
         manifest = package / "MANIFEST.json"
         for path, data in (
             (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
-            (manifest, manifest.read_text().replace("0.8.1", "0.5.1")),
+            (manifest, manifest.read_text().replace("0.8.2", "0.5.1")),
         ):
             old = path.read_bytes()
             try:

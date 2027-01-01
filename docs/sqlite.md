@@ -82,9 +82,11 @@ module does not discover processes or certify stopped systemd units.
   It uses SQLite's backup API for backups/ATTEMPT/backup.sqlite, syncs the
   file and directories, reopens and verifies the copy, compares the full
   destination image against the live snapshot, records both SHA-256 digests,
-  and rechecks source identity and contract. The 64 MiB limit and
-  cooperative 30 second progress budget bound ordinary lab work. Blocking
-  filesystem calls still need an outer timeout.
+  and rechecks source identity and contract. No fixed database size limit
+  applies. Stream image hashes and comparisons in 1 MiB chunks and require
+  available storage before writing custody; normal filesystem and SQLite
+  resource failures fail closed. The caller controls the operation timeout,
+  including blocking filesystem calls.
 * The module syncs cut/receipt.json and its directory before publishing
   cut/acknowledged. It then syncs the cut directory before returning backup
   success or starting any migration. Require successful module completion, acknowledgement
@@ -101,12 +103,13 @@ module does not discover processes or certify stopped systemd units.
 ## Exact snapshot comparison
 
 Only a clean DELETE-mode database and a fresh empty destination are supported.
-After integrity, foreign-key and version checks, the module calls SQLite
-serialize on the source read transaction while the second connection still
-holds BEGIN IMMEDIATE. It requires the snapshot length to match the original
-file. This avoids closing another source descriptor and dropping POSIX locks.
-The controller must provide SQLite serialization support and enough memory
-for the bounded images.
+After integrity, foreign-key and version checks, the module streams the
+clean rollback-format source through a descriptor opened before either
+SQLite connection. The source read transaction and separate BEGIN IMMEDIATE
+reservation protect that exact inode; file identity, page count, size and
+timestamps must agree. The raw descriptor remains open until both SQLite
+connections close, avoiding accidental release of POSIX record locks. Image
+size does not determine memory usage.
 
 The expected destination starts as this exact snapshot. For the first
 commit to an empty backup the module predicts the file change counter,
@@ -117,7 +120,7 @@ must equal the prediction. No destination bytes are ignored or used to
 derive the expected image. Unsupported SQLite behavior or any mismatch
 leaves the cut occupied without a verified receipt or acknowledgement.
 This deliberately rejects even logically equivalent files with different
-physical layouts. The receipt binds the original serialized source and
+physical layouts. The receipt binds the original exact source and
 the actual destination separately.
 
 The installed collection test in tests/unit/test_sqlite.py exercises

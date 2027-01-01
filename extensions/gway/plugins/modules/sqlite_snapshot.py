@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -72,9 +73,6 @@ backup_sha256:
   returned: success
 """
 
-MAX_BYTES = 1024 * 1024 * 1024
-
-
 def require(ok: bool) -> None:
     if not ok:
         raise ValueError("snapshot_contract")
@@ -117,7 +115,7 @@ def sidecars_absent(path: Path) -> None:
 
 def digest(path: Path, copy: BinaryIO | None = None) -> str:
     info = private(path)
-    require(100 <= info.st_size <= MAX_BYTES)
+    require(info.st_size >= 100)
     sidecars_absent(path)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
         require(identity(os.fstat(f.fileno())) == identity(info))
@@ -180,6 +178,7 @@ class Snapshot:
                     "changed": check and p["operation"] == "backup" and not exists,
                 }
             if not exists:
+                require(shutil.disk_usage(backup.parent).free >= private(database).st_size)
                 sidecars_absent(backup)
                 fd = os.open(
                     backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600

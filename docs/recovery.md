@@ -43,7 +43,9 @@ Neither operation removes the cut or executes forward or inverse SQL.
    lifecycle root. Run check mode first. recovery_planned validates
    inputs and inventory only. It creates no custody or SQLite connection.
    Require a fresh protected work area and sufficient space for multiple
-   copies. Each original must be nonempty and at most 64 MiB.
+   copies. Each original must be nonempty. Check the capacity for the actual
+   copy set and stream all file digests and copies instead of imposing a
+   database-size ceiling.
 
 ```yaml
 - name: Verify an offline recovery candidate

@@ -97,7 +97,6 @@ pending:
 """
 
 HEX = r"[a-f0-9]{64}"
-MAX_DB_BYTES = 1024 * 1024 * 1024
 MAX_MIGRATIONS = 10000
 
 
@@ -133,7 +132,7 @@ def private_file(raw: str) -> Path:
 
 def image(path: Path, *, integrity: bool = False) -> str:
     info = path.lstat()
-    require(100 <= info.st_size <= MAX_DB_BYTES)
+    require(info.st_size >= 100)
     require(all(not os.path.lexists(f"{path}{ext}") for ext in ("-wal", "-shm", "-journal")))
     with path.open("rb") as stream:
         header = stream.read(20)

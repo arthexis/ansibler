@@ -145,7 +145,7 @@ class ProviderTests(unittest.TestCase):
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-gway-0.3.0.tar.gz",
+            "./ansibler-gway-0.3.1.tar.gz",
             "--offline",
             "-p",
             str(self.root),

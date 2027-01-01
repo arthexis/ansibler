@@ -8,12 +8,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 DOCUMENTATION = """
 ---
@@ -212,7 +215,7 @@ def contract(root: Path, pin: str, attempt: str) -> Chain:
 
 def identity(db: Path) -> tuple[int, ...]:
     info = protected(db)
-    require(100 <= info.st_size <= 64 * 1024 * 1024)
+    require(info.st_size >= 100)
     for suffix in ("-wal", "-shm", "-journal"):
         try:
             Path(str(db) + suffix).lstat()
@@ -220,6 +223,54 @@ def identity(db: Path) -> tuple[int, ...]:
             continue
         raise ValueError
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+CHUNK = 1024 * 1024
+
+
+def stat_identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def read_descriptor(path: Path) -> Iterator[int]:
+    before = protected(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        require(stat_identity(os.fstat(fd)) == stat_identity(before))
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def chunks(fd: int, size: int) -> Iterator[bytes]:
+    require(size > 0)
+    for offset in range(0, size, CHUNK):
+        amount = min(CHUNK, size - offset)
+        data = os.pread(fd, amount, offset)
+        require(len(data) == amount)
+        yield data
+
+
+def descriptor_hash(fd: int, expected: tuple[int, ...]) -> str:
+    require(stat_identity(os.fstat(fd)) == expected)
+    hashed = hashlib.sha256()
+    for data in chunks(fd, expected[2]):
+        hashed.update(data)
+    require(stat_identity(os.fstat(fd)) == expected)
+    return hashed.hexdigest()
+
+
+def stream_hash(path: Path) -> str:
+    before = stat_identity(protected(path))
+    with read_descriptor(path) as fd:
+        result = descriptor_hash(fd, before)
+        require(stat_identity(protected(path)) == before)
+    return result
+
+
+def require_space(root: Path, required: int) -> None:
+    require(required >= 0 and shutil.disk_usage(root).free >= required)
 
 
 def header_check(db: Path) -> None:
@@ -236,8 +287,9 @@ def connect(path: Path, mode: str) -> sqlite3.Connection:
     )
 
 
-def verify(conn: sqlite3.Connection, source: int, deadline: float) -> None:
-    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+def verify(conn: sqlite3.Connection, source: int, deadline: float | None = None) -> None:
+    if deadline is not None:
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
     conn.execute("PRAGMA trusted_schema=OFF")
     conn.execute("PRAGMA temp_store=MEMORY")
     if not conn.in_transaction:
@@ -247,23 +299,35 @@ def verify(conn: sqlite3.Connection, source: int, deadline: float) -> None:
     require(conn.execute("PRAGMA foreign_key_check").fetchone() is None)
 
 
-def equivalent(src: sqlite3.Connection, copy: Path, size: int) -> tuple[str, str]:
-    # Read through the live transaction. Opening and closing the source path
-    # separately here would drop the process's POSIX SQLite locks.
-    image = src.serialize()
-    require(len(image) == size)
-    source_hash = digest(image)
-    expected = bytearray(image)
-    del image
-    # Fresh, empty destination, first DELETE-mode commit. Predict every
-    # rewritten header field independently, never mask destination bytes.
-    for offset in (24, 40, 92):
-        expected[offset : offset + 4] = (1).to_bytes(4, "big")
-    major, minor, patch = sqlite3.sqlite_version_info
-    expected[96:100] = (major * 1000000 + minor * 1000 + patch).to_bytes(4, "big")
-    actual = file_bytes(copy, size)
-    require(actual == expected)
-    return source_hash, digest(actual)
+def equivalent(fd: int, original: tuple[int, ...], copy: Path) -> tuple[str, str]:
+    # The source descriptor was opened before the SQLite connections. Keep it
+    # open until both close: closing another descriptor while holding the
+    # process's POSIX locks would release those locks. A clean DELETE-mode
+    # read transaction plus the BEGIN IMMEDIATE reservation protects the bytes.
+    require(stat_identity(os.fstat(fd)) == original)
+    dest = stat_identity(protected(copy))
+    require(dest[2] == original[2])
+    source_hash, copy_hash = hashlib.sha256(), hashlib.sha256()
+    with read_descriptor(copy) as destination:
+        for offset, (data, actual) in enumerate(
+            zip(chunks(fd, original[2]), chunks(destination, dest[2]), strict=True)
+        ):
+            source_hash.update(data)
+            copy_hash.update(actual)
+            if offset == 0:
+                expected = bytearray(data)
+                # Fresh empty destination, first DELETE-mode commit. Predict
+                # every rewritten header field independently.
+                for field in (24, 40, 92):
+                    expected[field : field + 4] = (1).to_bytes(4, "big")
+                major, minor, patch = sqlite3.sqlite_version_info
+                expected[96:100] = (major * 1000000 + minor * 1000 + patch).to_bytes(4, "big")
+                require(actual == expected)
+            else:
+                require(actual == data)
+        require(stat_identity(os.fstat(destination)) == dest)
+    require(stat_identity(os.fstat(fd)) == original and stat_identity(protected(copy)) == dest)
+    return source_hash.hexdigest(), copy_hash.hexdigest()
 
 
 def sync(path: Path) -> None:
@@ -337,7 +401,6 @@ class Preparation:
     def prepare(
         self, root: Path, pin: str, attempt: str, backup: bool, migrate: bool = False
     ) -> dict[str, object]:
-        require(hasattr(sqlite3.Connection, "serialize"))
         chain = contract(root, pin, attempt)
         require(not migrate or bool(chain.steps))
         db = root / "store.sqlite"
@@ -348,13 +411,21 @@ class Preparation:
         require(not os.path.lexists(fence) and not os.path.lexists(target))
         original = identity(db)
         header_check(db)
-        deadline = time.monotonic() + 30
-        with closing(connect(db, "ro")) as src:
+        if backup:
+            require_space(dest, original[2])
+        # Order matters: release SQLite's locks before closing the raw source
+        # descriptor. All hashing through it is streaming and transaction-bound.
+        with read_descriptor(db) as source_fd, closing(connect(db, "ro")) as src:
             require(src.execute("PRAGMA journal_mode").fetchone() == ("delete",))
-            verify(src, chain.source, deadline)
-            require(identity(db) == original)
+            verify(src, chain.source)
+            require(identity(db) == original and stat_identity(os.fstat(source_fd)) == original)
+            require(
+                src.execute("PRAGMA page_count").fetchone()[0]
+                * src.execute("PRAGMA page_size").fetchone()[0]
+                == original[2]
+            )
             if chain.steps:
-                require(digest(src.serialize()) == chain.baseline)
+                require(descriptor_hash(source_fd, original) == chain.baseline)
                 names = {step.table for step in chain.steps}
                 require(len(names) == chain.count)
                 names.add("ansibler_history")
@@ -402,10 +473,7 @@ class Preparation:
                 copy.touch(mode=0o600, exist_ok=False)
 
                 def progress(status: int, remaining: int, total: int) -> None:
-                    require(
-                        status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE)
-                        and time.monotonic() < deadline
-                    )
+                    require(status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE))
 
                 with closing(connect(copy, "rw")) as output:
                     src.backup(output, pages=128, progress=progress, sleep=0)
@@ -414,8 +482,8 @@ class Preparation:
                 identity(copy)
                 header_check(copy)
                 with closing(connect(copy, "ro")) as saved:
-                    verify(saved, chain.source, deadline)
-                source_hash, checksum = equivalent(src, copy, original[2])
+                    verify(saved, chain.source)
+                source_hash, checksum = equivalent(source_fd, original, copy)
                 require(identity(db) == original and contract(root, pin, attempt) == chain)
                 write(
                     fence / "receipt.json",
@@ -435,15 +503,22 @@ class Preparation:
                         "backup_sha256": checksum,
                         "source_sha256": source_hash,
                     }
-                    apply_chain(guard, chain, fence, attempt, pin, evidence, deadline)
+                    apply_chain(guard, chain, fence, attempt, pin, evidence)
                     sync(db)
                     sync(root)
                     require(identity(db)[:2] == original[:2])
                     with closing(connect(db, "ro")) as observed:
-                        verify(observed, chain.target, deadline)
+                        verify(observed, chain.target)
                         readback(observed, chain, attempt, pin)
-                        final_hash = digest(observed.serialize())
-                    require(digest(file_bytes(copy, 64 * 1024 * 1024)) == checksum)
+                        committed = identity(db)
+                        require(
+                            observed.execute("PRAGMA page_count").fetchone()[0]
+                            * observed.execute("PRAGMA page_size").fetchone()[0]
+                            == committed[2]
+                        )
+                        final_hash = descriptor_hash(source_fd, committed)
+                        require(identity(db) == committed)
+                    require(stream_hash(copy) == checksum)
                     write(
                         fence / "migration.json",
                         {**evidence, "state": "migrated_fenced", "final_sha256": final_hash},
@@ -485,9 +560,9 @@ def apply_chain(
     attempt: str,
     pin: str,
     evidence: dict[str, object],
-    deadline: float,
+    deadline: float | None = None,
 ) -> None:
-    require(conn.in_transaction and time.monotonic() < deadline)
+    require(conn.in_transaction and (deadline is None or time.monotonic() < deadline))
     write(fence / "intent.json", evidence)
     conn.execute(
         "CREATE TABLE ansibler_history (id TEXT PRIMARY KEY, sha256 TEXT, target INTEGER UNIQUE, attempt TEXT, manifest TEXT, revision TEXT)"
@@ -501,17 +576,13 @@ def apply_chain(
         conn.execute(f"PRAGMA user_version={step.target}")
     verify(conn, chain.target, deadline)
     readback(conn, chain, attempt, pin)
-    require(conn.in_transaction and time.monotonic() < deadline)
-    pages = conn.execute("PRAGMA page_count").fetchone()[0]
-    size = conn.execute("PRAGMA page_size").fetchone()[0]
-    require(pages * size <= 64 * 1024 * 1024)
+    require(conn.in_transaction and (deadline is None or time.monotonic() < deadline))
     write(fence / "commit_pending.json", evidence)
     copy = fence.parent / "backups" / attempt / "backup.sqlite"
-    require(digest(file_bytes(copy, 64 * 1024 * 1024)) == evidence["backup_sha256"])
+    require(stream_hash(copy) == evidence["backup_sha256"])
     conn.execute("COMMIT")
 
 
-LIMIT = 64 * 1024 * 1024
 DB = "store.sqlite"
 
 
@@ -541,21 +612,28 @@ def inventory(root: Path) -> dict[str, dict[str, object]]:
     for name in sorted(names):
         path = root / name
         info = file_metadata(path)
-        data = file_bytes(path, LIMIT)
-        require(info == file_metadata(path) and len(data) == info["size"])
-        result[name] = {**info, "sha256": digest(data)}
+        checksum = stream_hash(path)
+        require(info == file_metadata(path))
+        result[name] = {**info, "sha256": checksum}
     return result
 
 
 def duplicate(source: Path, dest: Path, checksum: object) -> None:
-    data = file_bytes(source, LIMIT)
-    require(digest(data) == checksum)
+    before = stat_identity(protected(source))
+    require_space(dest.parent, before[2])
+    hashed = hashlib.sha256()
     dest.touch(mode=0o600, exist_ok=False)
-    with dest.open("r+b") as out:
-        require(out.write(data) == len(data))
+    with read_descriptor(source) as fd, dest.open("r+b") as out:
+        for data in chunks(fd, before[2]):
+            hashed.update(data)
+            require(out.write(data) == len(data))
+        require(
+            stat_identity(os.fstat(fd)) == before and stat_identity(protected(source)) == before
+        )
+        require(hashed.hexdigest() == checksum)
         out.flush()
         os.fsync(out.fileno())
-    require(digest(file_bytes(dest, LIMIT)) == checksum)
+    require(stream_hash(dest) == checksum)
     sync(dest.parent)
 
 
@@ -594,7 +672,7 @@ def verified_restore(
     protected(backup.parent, True)
     identity(backup)
     header_check(backup)
-    checksum = digest(file_bytes(backup, LIMIT))
+    checksum = stream_hash(backup)
     evidence = {**admission, "source_sha256": chain.baseline, "backup_sha256": checksum}
     require(record_at(fence / "receipt.json") == {**evidence, "state": "backup_verified"})
     for name in ("intent.json", "commit_pending.json"):
@@ -616,14 +694,14 @@ def inspect_image(
     mutable: bool = False,
 ) -> None:
     with closing(connect(path, "rw" if mutable else "ro&immutable=1")) as conn:
-        verify(conn, version_number, time.monotonic() + 30)
+        verify(conn, version_number)
         if version_number == chain.target:
             readback(conn, chain, attempt, pin)
-        require(digest(conn.serialize()) == expected)
         conn.execute("ROLLBACK")
         if mutable:
             require(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0)
     identity(path)
+    require(stream_hash(path) == expected)
     sync(path)
     sync(path.parent)
 
@@ -711,6 +789,12 @@ def reconcile(
         )
     if check:
         return dict(changed=False, state="recovery_planned")
+    needed = sum(cast(int, meta["size"]) for meta in current.values()) + sum(
+        cast(int, meta["size"]) for name, meta in current.items() if name != DB + "-shm"
+    )
+    if restore:
+        needed += protected(backup).st_size
+    require_space(root, needed)
     if not exists:
         fence.mkdir(mode=0o700)
         job.changed = True
@@ -734,16 +818,21 @@ def reconcile(
             duplicate(raw / name, stage / name, meta["sha256"])
     candidate = stage / DB
     if DB + "-journal" in current:
-        journal = file_bytes(stage / (DB + "-journal"), LIMIT)
+        journal = stage / (DB + "-journal")
         # Single database only. Never let SQLite chase a super-journal path.
-        require(not journal.endswith(bytes.fromhex("d9d505f920a163d7")))
+        marker = bytes.fromhex("d9d505f920a163d7")
+        with read_descriptor(journal) as fd:
+            size = os.fstat(fd).st_size
+            require(
+                size < len(marker) or os.pread(fd, len(marker), size - len(marker)) != marker
+            )
 
     inspect_image(candidate, number, expected, chain, attempt, pin, True)
     inspect_image(candidate, number, expected, chain, attempt, pin)
     require(inventory(root) == current and contract(root, pin, attempt) == chain)
-    require(digest(file_bytes(candidate, LIMIT)) == expected)
+    require(stream_hash(candidate) == expected)
     for name, meta in current.items():
-        require(digest(file_bytes(raw / name, LIMIT)) == meta["sha256"])
+        require(stream_hash(raw / name) == meta["sha256"])
     state = "clone_verified"
     output = expected
     if restore:
@@ -751,9 +840,7 @@ def reconcile(
         duplicate(backup, replacement, checksum)
         inspect_image(replacement, chain.source, checksum, chain, attempt, pin)
         write(work / "replace_pending.json", {**evidence, "replacement": checksum})
-        require(
-            inventory(root) == current and digest(file_bytes(replacement, LIMIT)) == checksum
-        )
+        require(inventory(root) == current and stream_hash(replacement) == checksum)
         require(verified_restore(root, chain, pin, attempt, expected) == (backup, checksum))
         os.replace(replacement, root / DB)
         sync(root)
