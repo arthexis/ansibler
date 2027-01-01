@@ -243,3 +243,29 @@ Both cases test denied starts before and after reboot. A3b3 never grants
 writer admission or changes the active release. A4 must separately prove
 compatible code and database identity, health and authority to open
 admission. A read-only probe is the only permitted restart in this cut.
+
+## Socket-activated writer families
+
+Schema 3 describes the socket and its logical service; Accept=yes denotes
+an instance family, not an ordinary singleton. The generic
+`collection.plugins.module_utils.socket_fence.quiesce` consumes a trusted
+local adapter. It requires an already intact activation fence and matching
+effective policy, observes the socket and its real loaded service instances,
+closes ingress first, then proves that every observed instance is inactive
+with an empty cgroup. An incomplete/malformed inventory, unexpected new
+member, stale policy or failed stop is a refusal. The function retains the
+fence and returns bounded observations, not permission to reopen writers,
+restore timers, publish a release or report deployment success. It does
+not call systemd, invoke provider code or accept caller command strings.
+
+The disposable QEMU guest now supplies a fixed `fixture-drive.socket` and
+`fixture-drive@.service` with real Unix-socket activation. Two independent
+clients trigger two live instances; the guest establishes its existing
+condition fence, calls the shared quiescence function, checks both instances
+are stopped, and proves the socket cannot be reactivated or accept another
+connection while fenced. Unit tests additionally cover malformed membership,
+changed policy, failed stop and an unexpected new instance. The adapter is
+still guest-only; no live systemd backend or new privileged MCP operation is
+added. Binding an actual installed application, durable lifecycle receipt,
+recovery/activation, and a separately tested production controller remain
+necessary.
