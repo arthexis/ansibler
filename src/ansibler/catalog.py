@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.metadata import distribution, version
 from pathlib import Path
@@ -105,7 +105,17 @@ def _batch(core_version: str, collection: str, modules: tuple[str, ...]) -> Cata
             or Path(doc["filename"]).resolve() != base / f"{module}.py"
         ):
             raise ValueError("unexpected documentation source")
-        result[name] = _options(doc["options"])
+        options = _options(doc["options"])
+        if name == "ansible.builtin.debug":
+            # Pinned core 2.21.7's trusted debug action uses a raw msg
+            # argument, although its documentation reports str. A diagnostic
+            # message can preserve an ordinary YAML mapping or sequence.
+            # Do not generalize to other raw arguments or module effects.
+            options = tuple(
+                replace(option, kind="debug_message") if option.name == "msg" else option
+                for option in options
+            )
+        result[name] = options
     return MappingProxyType(result)
 
 
