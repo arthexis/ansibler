@@ -1,33 +1,58 @@
-"""Run the real standalone bundle with a distribution-managed controller."""
+"""Run the real standalone bundle with distribution-managed controllers."""
 
+import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+from typing import TypedDict, cast
 
 ROOT = Path(__file__).resolve().parents[2]
+PROFILES = {
+    "noble": ("/usr/bin/python3.12", [3, 12], "2.16.", "Ansible core version incompatible"),
+    "bookworm": ("/usr/bin/python3", [3, 11], "2.14.", "Python version unsupported"),
+    "trixie": ("/usr/bin/python3", [3, 13], "2.19.", "Python version unsupported"),
+}
+
+
+class Observation(TypedDict):
+    python: list[int]
+    core: str
+
+
+def observed(executable: str) -> Observation:
+    return cast(
+        Observation,
+        json.loads(
+            subprocess.check_output(
+                [
+                    executable,
+                    "-I",
+                    "-B",
+                    "-c",
+                    "import importlib.metadata as m, json, sys; "
+                    "print(json.dumps({'python': list(sys.version_info[:2]), "
+                    "'core': m.version('ansible-core')}))",
+                ],
+                text=True,
+            )
+        ),
+    )
 
 
 def main() -> None:
-    # The test is run in a disposable Ubuntu Noble image, not a real node.
+    # Disposable CI images only, never a real node.
     assert os.getuid() != 0
-    system = subprocess.check_output(
-        [
-            "/usr/bin/python3.12",
-            "-I",
-            "-B",
-            "-c",
-            "import importlib.metadata as m; print(m.version('ansible-core'))",
-        ],
-        text=True,
-    ).strip()
-    print(f"Noble installed ansible-core: {system}")
-    assert system.startswith("2.16."), system
+    (profile,) = sys.argv[1:]
+    executable, python, core, reason = PROFILES[profile]
+    system = observed(executable)
+    print(f"{profile} installed controller: {system}")
+    assert system["python"] == python and system["core"].startswith(core), system
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         target = work / "install"
-        env = dict(os.environ)
-        env["ANSIBLER_CONTROLLER_PYTHON"] = "/usr/bin/python3.12"
+        env = dict(os.environ, ANSIBLER_CONTROLLER_PYTHON=executable)
         for run in range(2):
             completed = subprocess.run(
                 [str(ROOT / "deploy.sh"), str(target)],
@@ -39,23 +64,13 @@ def main() -> None:
             )
             print(completed.stdout)
             print(completed.stderr)
-            assert "Ansible core version incompatible" in completed.stderr
+            assert reason in completed.stderr
             assert "using bundled wheels temporarily" in completed.stderr
-            assert "Required: Python 3.12, ansible-core" in completed.stderr
+            assert "Required: Python 3.12, ansible-core 2.21.7" in completed.stderr
             if run == 1:
                 assert "changed=0" in completed.stdout
         subprocess.run([str(target / "venv/bin/ansibler"), "--version"], check=True)
-        after = subprocess.check_output(
-            [
-                "/usr/bin/python3.12",
-                "-I",
-                "-B",
-                "-c",
-                "import importlib.metadata as m; print(m.version('ansible-core'))",
-            ],
-            text=True,
-        ).strip()
-        assert system == after
+        assert system == observed(executable)
 
 
 if __name__ == "__main__":

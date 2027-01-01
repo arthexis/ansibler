@@ -94,15 +94,23 @@ The fallback diagnosis names missing Ansible, unsupported Python,
 incompatible core or dependencies, or probe failure, and reports the exact
 core version required by the bundle. Only fixed diagnostic categories are
 logged, never candidate paths or raw exception output. The native bundle CI
-also exercises the standard Ubuntu 24.04 (Noble) apt-managed 2.16 controller:
-this profile must be rejected and the same offline playbook must succeed
-twice with the second run unchanged. No system package is modified.
+also exercises stock distribution controllers in disconnected containers:
+Ubuntu 24.04 Noble (Python 3.12/core 2.16), Debian 12 Bookworm (Python
+3.11/core 2.14) and Debian 13 Trixie (Python 3.13/core 2.19). Each profile
+must be rejected and the same offline playbook must succeed twice with the
+second run unchanged. The package version and Python version are recorded
+before and after; no system package is modified. The separate positive reuse
+fixture installs just the exact core dependency closure, without Ansibler or
+ansible-lint, and the real launcher must reuse it without a journal warning.
 
-Noble's stock controller is not a supported reuse profile. Debian Bookworm
-and the upstream 2.16 series are likewise not qualified. A newer controller
-must be qualified with its dependency closure and maintained source before
-changing the compatibility contract. The exact locked fallback and its
-existing reuse path stay unchanged by this qualification. See the
+None of those stock packages meets the supported Python 3.12/core 2.21.7
+profile and exact active dependencies. This is a negative qualification,
+not an assertion that a stock distro package is supported. A separately
+administered compatible controller is supported without installing Ansibler.
+A different distro or controller must be qualified with its dependency
+closure and maintained source before changing the compatibility contract.
+The maintained core pin changes the exact wheel lock; no range is silently
+accepted. See the
 [Ubuntu package record](https://packages.ubuntu.com/noble/ansible-core)
 and [upstream lifecycle matrix](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html).
 

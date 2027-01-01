@@ -42,7 +42,7 @@ class ContractTests(unittest.TestCase):
             ):
                 catalog.catalog()
             with self.assertRaises(ValueError):
-                catalog._batch("2.19.5", "other.collection", catalog.MODULES)
+                catalog._batch("2.21.7", "other.collection", catalog.MODULES)
             query.assert_called_once()
 
     def test_missing_or_redirected_documentation(self) -> None:

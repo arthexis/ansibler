@@ -120,23 +120,6 @@ jobs:
           ansible-lint --offline ansible/install.yml
           python tests/integration/bootstrap.py dist/*.whl
           git diff --exit-code -- ansible
-      - name: Qualify fallback with the stock Ubuntu Noble controller
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/noble-deploy-export"
-          mkdir -p "$bundle/tests/integration"
-          cp -r deploy.sh bootstrap ansible dist wheelhouse "$bundle/"
-          cp tests/integration/distribution_controller.py "$bundle/tests/integration/"
-          docker build -t ansibler-noble-controller -f - "$bundle" <<'DOCKER'
-          FROM ubuntu:24.04
-          RUN apt-get update -qq && apt-get install -yq --no-install-recommends ansible-core python3.12-venv python3-packaging && apt clean
-          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
-          COPY --chown=10001:10001 . /lab/
-          USER fixture
-          WORKDIR /lab
-          DOCKER
-          docker run --rm --network none --cap-drop ALL ansibler-noble-controller python3.12 -B tests/integration/distribution_controller.py
       - name: Package the tested standalone deployment bundle
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -152,10 +135,64 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  bootstrap-distribution:
+    needs: bootstrap-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: noble
+            image: ubuntu:24.04
+            packages: ansible-core python3.12-venv python3-packaging
+          - profile: bookworm
+            image: python:3.12-bookworm
+            packages: ansible-core python3-packaging
+          - profile: trixie
+            image: python:3.12-trixie
+            packages: ansible-core python3-packaging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ansibler-bootstrap-inputs
+          path: .
+      - name: Verify exact offline bundle
+        run: |
+          test "$(cat BUILD.REVISION)" = "$(git rev-parse HEAD)"
+          sha256sum --strict -c BUILD.SHA256
+          cmp requirements-runtime.txt wheelhouse/requirements-runtime.txt
+      - name: Qualify fallback with stock distribution Ansible
+        shell: bash
+        env:
+          PROFILE: ${{ matrix.profile }}
+          IMAGE: ${{ matrix.image }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/distribution-deploy-export"
+          mkdir -p "$bundle/tests/integration"
+          cp -r deploy.sh bootstrap ansible dist wheelhouse "$bundle/"
+          cp tests/integration/distribution_controller.py "$bundle/tests/integration/"
+          docker build --build-arg BASE="$IMAGE" --build-arg APT_PACKAGES="$PACKAGES" -t "ansibler-distribution-$PROFILE" -f - "$bundle" <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          ARG APT_PACKAGES
+          RUN apt-get update -qq && apt-get install -yq --no-install-recommends $APT_PACKAGES && apt clean
+          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
+          COPY --chown=10001:10001 . /lab/
+          USER fixture
+          WORKDIR /lab
+          DOCKER
+          docker run --rm --network none --cap-drop ALL "ansibler-distribution-$PROFILE" python3.12 -B tests/integration/distribution_controller.py "$PROFILE"
+
   # Retain the existing check name as a fail-closed join for all former
   # bootstrap checks. A failed/skipped shard must not produce a green gate.
   bootstrap:
-    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native]
+    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native, bootstrap-distribution]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -166,12 +203,14 @@ jobs:
           UNIT: ${{ needs.bootstrap-unit.result }}
           INTEGRATION: ${{ needs.bootstrap-integration.result }}
           NATIVE: ${{ needs.bootstrap-native.result }}
+          DISTRIBUTION: ${{ needs.bootstrap-distribution.result }}
         run: |
           set -euo pipefail
           test "$PREPARE" = success
           test "$UNIT" = success
           test "$INTEGRATION" = success
           test "$NATIVE" = success
+          test "$DISTRIBUTION" = success
       - uses: actions/download-artifact@v4
         with:
           name: ansibler-deploy-candidate

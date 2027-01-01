@@ -1,6 +1,6 @@
 ansible-compat==26.11.1
-ansible-core==2.19.5
-ansible-lint==25.12.0
+ansible-core==2.21.7
+ansible-lint==26.11.1
 attrs==26.1.0
 black==26.12.0
 bracex==3.4

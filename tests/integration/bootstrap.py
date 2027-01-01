@@ -5,8 +5,12 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib.metadata import requires
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,6 +44,61 @@ def install_command(source: Path, wheel: Path, target: Path) -> list[str]:
             }
         ),
     ]
+
+
+def local_core_only(bundle: Path, work: Path) -> Path:
+    """A separately administered controller does not need the Ansibler product."""
+    lock = bundle / "wheelhouse/requirements-runtime.txt"
+    pins: dict[str, str] = {
+        canonicalize_name(line.split("==", 1)[0]): line
+        for line in lock.read_text().splitlines()
+        if line and not line.startswith("#")
+    }
+    pending = [Requirement("ansible-core")]
+    seen: set[str] = set()
+    while pending:
+        item = pending.pop()
+        if item.marker is not None and not item.marker.evaluate({"extra": ""}):
+            continue
+        name = canonicalize_name(item.name)
+        if name not in seen:
+            seen.add(name)
+            pending.extend(Requirement(value) for value in requires(item.name) or ())
+    core_lock = work / "local-core.requirements"
+    core_lock.write_text("\n".join(pins[name] for name in sorted(seen)) + "\n")
+    local = work / "local-core"
+    subprocess.run([sys.executable, "-I", "-m", "venv", str(local)], check=True)
+    executable = local / "bin/python"
+    subprocess.run(
+        [
+            str(executable),
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--isolated",
+            "--no-index",
+            "--only-binary=:all:",
+            "--require-hashes",
+            "--find-links",
+            str(bundle / "wheelhouse"),
+            "-r",
+            str(core_lock),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            str(executable),
+            "-I",
+            "-B",
+            "-c",
+            "import importlib.util as u; assert u.find_spec('ansibler') is None; "
+            "assert u.find_spec('ansiblelint') is None",
+        ],
+        check=True,
+    )
+    return executable
 
 
 def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
@@ -85,6 +144,18 @@ def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
     )
     assert "compatible installed environment" in reused.stderr, reused.stderr
     assert "changed=0" in reused.stdout, reused.stdout
+    assert journal.read_text().splitlines() == warnings
+    controller = local_core_only(bundle, work)
+    local = subprocess.run(
+        command,
+        env=dict(env, ANSIBLER_CONTROLLER_PYTHON=str(controller)),
+        cwd=work,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "compatible installed environment" in local.stderr, local.stderr
+    assert "changed=0" in local.stdout, local.stdout
     assert journal.read_text().splitlines() == warnings
     subprocess.run([str(target / "venv/bin/ansibler"), "--version"], cwd=work, check=True)
 

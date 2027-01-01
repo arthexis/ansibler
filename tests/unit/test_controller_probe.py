@@ -59,7 +59,7 @@ class ControllerProbeTest(unittest.TestCase):
             for path in paths:
                 path.touch()
             lock = Path(directory) / "lock"
-            lock.write_text("ansible-core==2.19.5 --hash=sha256:" + "a" * 64 + "\n")
+            lock.write_text("ansible-core==2.21.7 --hash=sha256:" + "a" * 64 + "\n")
             with (
                 patch.object(controller_probe, "candidates", return_value=paths),
                 patch(
@@ -72,7 +72,7 @@ class ControllerProbeTest(unittest.TestCase):
                 self.assertEqual(controller_probe.probe(lock), (None, (10, 11, 12, 13, 14)))
             self.assertEqual(
                 controller_probe.expected_profile(lock),
-                "Python 3.12, ansible-core 2.19.5 and locked active dependencies",
+                "Python 3.12, ansible-core 2.21.7 and locked active dependencies",
             )
             lock.write_text("ansible-core==arbitrary-output")
             self.assertEqual(
