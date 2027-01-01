@@ -190,3 +190,36 @@ A3b2 adds [controlled recovery](recovery.md) in collection 0.7.0.
 Ordinary migration still refuses all sidecars. A3b3 rehearses
 effective systemd fencing and independent read-only probe authorization in the [guest](systemd-lab.md).
 New installs, multiple upgrades and activation remain separate.
+
+## Controller-side copy and promotion reservation
+
+For a product that builds a distinct replacement database (for example a
+Django presentation cutover), an Ansible module returning after a backup
+cannot maintain the SQLite reservation across later tasks. The reviewed
+stdlib-only `bootstrap/sqlite_reservation.py` is a synchronous controller
+helper, not a second deployment or authorization mechanism. Vendor the exact
+helper in the consumer bundle and verify it against the same Ansibler source
+revision used by the controller.
+
+The consumer must first establish a durable service-start gate, drain all
+known writers, verify service-account and cgroup quiescence, and control the
+private database directory. The helper opens a single raw descriptor **before**
+opening the live SQLite connection, verifies standalone DELETE format and
+takes `BEGIN EXCLUSIVE` without application SQL. It streams a byte-exact
+snapshot to a new owner-private custody file and verifies its hash and the
+still-reserved source. The product independently validates integrity and
+performs its conversion on that private snapshot. Never open/close another
+descriptor to the source inode in the controller process while reserved;
+that could drop POSIX SQLite locks.
+
+Before replacing the live path, the helper verifies the prepared candidate,
+rechecks the original inode and digest and refuses observed foreign open
+handles on that inode. It then atomically promotes the candidate inside the
+same private directory, synchronizes the directory and retains the SQLite
+reservation on the old inode until context exit. The caller owns the
+durable activation/rollback receipt, prior image retention, final database and
+release health readback, and ordered reopening of application services.
+A partial result or ambiguous interruption must be reconciled; do not
+automatically retry. This does not make a database immune to an arbitrary
+root process directly changing files. The owner's process and start-gate
+contract remains necessary. No fixed database size limit is imposed.
