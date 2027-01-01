@@ -661,7 +661,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
             "ansible-galaxy",
             "collection",
             "install",
-            "./ansibler-lifecycle-0.8.0.tar.gz",
+            "./ansibler-lifecycle-0.8.1.tar.gz",
             "--offline",
             "-p",
             str(self.root),
