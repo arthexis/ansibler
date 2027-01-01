@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "fqcn": "example.lab.store",
+  "version": "1.2.0",
+  "operations": [
+    {"name":"inspect","resource":"store","effect":"observe","phases":["pre_cut","cut","post_cut"],"requires":[],"after":[]},
+    {"name":"update","resource":"store","effect":"write","phases":["cut"],"requires":["fenced","quiesced","backup"],"after":["inspect"]}
+  ]
+}
