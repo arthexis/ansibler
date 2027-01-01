@@ -58,12 +58,12 @@ def main() -> None:
                 [str(ROOT / "deploy.sh"), str(target)],
                 cwd=work,
                 env=env,
-                check=True,
                 capture_output=True,
                 text=True,
             )
             print(completed.stdout)
             print(completed.stderr)
+            assert completed.returncode == 0, completed.stderr
             if reason is None:
                 assert "compatible installed environment" in completed.stderr
                 assert "using bundled wheels temporarily" not in completed.stderr
