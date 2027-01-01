@@ -54,3 +54,29 @@ legacy cutover custody logic and its actual health/listener and publication
 registration checks until reconciled. The current P2 tests exercise the
 transaction, SQLite reservation and mocked OS observations, not a real
 Arthexis deployment. No claim of production accreditation is made before P3.
+
+## Native candidate migration and controller evidence
+
+Bundle the exact `extensions/gway/plugins/modules/django_migrate.py` and
+`sqlite_snapshot.py` beside `bootstrap/candidate_migration.py`. Their core
+classes are reused verbatim, independent of the Ansible CLI. The
+unprivileged application interpreter runs `plan`, `apply` and `verify` as
+three separate processes against a canonical owner-private candidate.
+The first independently obtains the native graph and before-image digest.
+When a schema migration is pending, it takes a private exact candidate
+backup using the native snapshot core; no extra copy is made for a no-op
+graph. Apply refuses plan/database drift. After the product's seed hook,
+verify checks graph continuity, no remaining migrations, integrity, foreign
+keys, and the preserved candidate backup. Source custody remains in the
+original root-owned snapshot under the single continuous
+`SQLiteReservation`; these module invocations never open the live data
+file. Retain the three local typed receipts in deployment custody before
+promoting the candidate. The consumer must check the final candidate
+digest against the verified receipt and independently verify its generation
+and readiness.
+
+`prepare_ansible_controller` now exposes `controller_source` and
+`controller_version` from the actual selected interpreter. The consumer
+passes that tuple to `Activation`, which records it in the existing
+activation receipt instead of introducing another journal or warning on
+success. The fallback warning remains unchanged.

@@ -238,3 +238,25 @@ class ActivationTests(unittest.TestCase):
         self.assertTrue(self.attempt.pending.exists())
         self.assertEqual(self.attempt.pointer.resolve(), self.older)
         self.assertNotIn("restore", self.events)
+
+    def test_controller_selection_is_retained_in_existing_receipt(self) -> None:
+        import json
+
+        self.attempt = Activation(
+            self.root,
+            self.evidence,
+            self.revision,
+            self.newer,
+            controller=("installed", "2.16.3"),
+        )
+        self.execute()
+        initial = json.loads((self.evidence / "activated.json").read_text().splitlines()[0])
+        self.assertEqual(initial["controller"], {"source": "installed", "core": "2.16.3"})
+        with self.assertRaisesRegex(ActivationError, "activation_controller"):
+            Activation(
+                self.root,
+                self.evidence,
+                self.revision,
+                self.newer,
+                controller=("unknown", "2.16.3"),
+            )
