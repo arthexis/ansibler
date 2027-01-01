@@ -118,3 +118,57 @@ ambiguous arguments, missing evidence and unchanged phase errors. PR4 can
 then select those references in the lab consumer. PR5 compares the installed
 offline artifacts and verifies the separation of static and runtime evidence.
 Do not infer authority from a module name or a successful process exit.
+
+## Increment 3 · offline typed projection
+
+Use `ansibler.bindings.compare_bound` for a reviewed direct-task plan.
+See `tests/unit/test_bindings.py` for a complete synthetic two-module example.
+This internal API does not authorize a task or change CLI phase decisions.
+
+The controller supplies Policy and Source records independently of the project.
+Policy binds the decoded release, attempt, exact steps, argument types and values,
+and each descriptor pin to SHA-256 of release bytes and module bytes. Supply the
+two inert byte strings in that order per pin. Modules in a collection share a
+release digest and version. Review must establish package membership and
+authenticity before pinning. This API compares bytes without installing or
+importing the collection. It cannot authenticate its caller.
+
+The consumer supplies the scan and per-hook descriptor selections. Each direct
+task has literal operation and resource plus exactly the bound arguments.
+Token, nonnegative signed 64-bit count, boolean and lowercase SHA-256 are distinct.
+A protected argument accepts only a single-key object such as `{"ref":"snapshot"}`.
+The controller binds its name and SHA-256 of the UTF-8 JSON scalar. Each source
+must match attempt, revision, step (including module pin and resource), argument
+and reference. Missing, duplicated, unused or stale evidence blocks comparison.
+The source values do not enter the projected graph or diagnostics.
+
+Only this adapter defines a migration schedule. Pre-cut observations precede
+implicit migrations in declaration order, then explicit cut hooks, then post-cut
+observations. Controller steps must match this sequence exactly. Each migration
+hook has one store write with explicit source and target counts matching the
+declared transition. The original analyze API retains LIFE004. Both routes
+retain the same pin-specific before and after observation requirements.
+
+* BIND001 covers identity, shape, package and context mismatches.
+* BIND002 covers argument names, types and literal values.
+* BIND003 covers controller reference mismatches.
+* BIND004 covers incomplete or incompatible migration bindings.
+
+The static projection strips validated extra arguments only for descriptor
+comparison. Policy diagnostics always use the original graph. Keep the original
+scan and policy results even on exceptions. Neither order nor a typed reference
+proves that writers stopped, a backup exists, a transition succeeded or the
+requested generation became effective.
+
+### Consumer work remaining
+
+1. Review and pin the real owner modules, their package membership and argument
+   bindings. Use typed direct operations in place of command invocations. No
+   shell, argv interpretation, template evaluation or dynamic import is supported.
+2. Bind the protected ledger identity, backup, manifest and generation inputs
+   through an authenticated controller. Require independent post-cut reads for
+   each operation scope. The lab must separately demonstrate that its actual
+   scheduler follows the reviewed order.
+3. Exercise the installed pair offline, including stale evidence, failed
+   readback and uncertain outcomes. Runtime fence, recovery and CAS evidence
+   remain separate. Production adoption requires its own review.
