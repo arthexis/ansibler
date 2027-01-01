@@ -105,3 +105,14 @@ changing the compatibility contract. The exact locked fallback and its
 existing reuse path stay unchanged by this qualification. See the
 [Ubuntu package record](https://packages.ubuntu.com/noble/ansible-core)
 and [upstream lifecycle matrix](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html).
+
+## Disposable systemd accreditation timing
+
+CI prepares the same Ubuntu guest and validates the same real two-boot
+lifecycle in a container with no network or host mounts. It exposes the
+runner's KVM device only if available; a bounded diskless QMP probe must
+confirm hardware acceleration before selecting KVM, otherwise it selects
+threaded TCG. A failed actual guest run is never retried with a different
+accelerator. Logs report container preparation, image creation, selected
+accelerator and guest runtime separately. All guest assertions and existing
+boot deadlines are retained.
