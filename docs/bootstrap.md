@@ -75,7 +75,7 @@ the directory itself as blocking the whole scaffold.
 The standalone bundle ships `bootstrap/controller.sh` and
 `bootstrap/controller_probe.py`. The launcher checks the installed Ansible
 core's runtime compatibility using an isolated qualified interpreter. A
-stable ansible-core 2.16 or newer with working native playbook and galaxy
+stable ansible-core 2.14 or newer with working native playbook and galaxy
 imports may be reused; the distribution's dependency versions need not match
 the development/parser wheel lock. The exact lock still controls parser/linting
 and the offline fallback. It checks the operator's
@@ -101,7 +101,7 @@ core version required by the bundle. Only fixed diagnostic categories are
 logged, never candidate paths or raw exception output. The existing native bundle CI exercises stock distribution controllers in
 disconnected containers: Ubuntu 24.04 Noble (Python 3.12/core 2.16) and
 Debian 13 Trixie (Python 3.13/core 2.19) use their installed runtimes;
-Debian 12 Bookworm (Python 3.11/core 2.14) takes the offline fallback.
+Debian 12 Bookworm (Python 3.11/core 2.14) likewise uses its installed runtime.
 The same playbook must succeed twice with the second run unchanged. The package version and Python version are recorded
 before and after; no system package is modified. The separate positive reuse
 fixture installs just the exact core dependency closure, without Ansibler or
@@ -147,15 +147,29 @@ CI requirements, package dependency metadata, and static parser pins;
 in `requirements-ci-tools.txt`. Do not edit derived runtime versions.
 
 Deployment discovery runs with a stock Python 3.11+ interpreter; compatible
-controllers use qualified Python 3.12 or 3.13. The installed runtime may use
-stable core 2.16 or newer; development and bundled fallback use the exact
+controllers use qualified Python 3.11, 3.12 or 3.13. The installed runtime may use
+stable core 2.14 or newer; development and bundled fallback use the exact
 runtime lock.
 Wheelhouses are built for their native Python ABI and architecture, not
 interchangeable across platforms. An explicitly specified
 `ANSIBLER_CONTROLLER_PYTHON` (absolute path) need not be on PATH. Unqualified
 distribution Ansible is not modified. Missing qualified Python is reported
 before starting the playbook or writing to the target. Debian 12 ARM64
-requires a separately managed maintained Python 3.12/3.13 interpreter with
-venv; the wheel fallback does not supply CPython itself. Debian 13 ARM64 can
+can run existing compatible playbooks on its stock controller. Installing the
+Ansibler product or using its wheel fallback still requires a separately managed
+maintained Python 3.12/3.13 interpreter with venv; the wheel fallback does not
+supply CPython itself. Debian 13 ARM64 can
 use its native Python 3.13 with the corresponding wheels. These are
 qualification targets, not authorization to install system packages.
+
+### Existing local application playbooks
+
+A consumer that already owns its installation lifecycle can commit the shared
+`bootstrap/run-playbook.sh`, `controller.sh`, and `controller_probe.py` from
+an exact Ansibler revision. The wrapper invokes the same local playbook with
+the selected controller and reports its source and core version; caller-owned
+locks, roles, argument validation and service recovery are unchanged. Native
+reuse needs no product wheel or installed Ansibler. If no native controller
+qualifies, the existing offline mechanism requires a prepared hash-locked
+`wheelhouse/`; it never downloads dependencies or upgrades system packages.
+The current development/lint lock remains independent.

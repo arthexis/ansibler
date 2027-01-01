@@ -15,8 +15,10 @@ from pathlib import Path
 # installed Ansible runtime is separately qualified by its native version and
 # executable imports; distribution-maintained dependency versions need not
 # match the development wheel lock.
-SUPPORTED_PYTHON = ((3, 12), (3, 13))
-MINIMUM_RUNTIME_CORE = "2.16"
+SUPPORTED_PYTHON = ((3, 11), (3, 12), (3, 13))
+# The existing exact wheel closure still needs Python 3.12/3.13.
+WHEEL_PYTHON = ((3, 12), (3, 13))
+MINIMUM_RUNTIME_CORE = "2.14"
 CHECK = (
     f"SUPPORTED_PYTHON = {SUPPORTED_PYTHON!r}\n"
     f"MINIMUM_RUNTIME_CORE = {MINIMUM_RUNTIME_CORE!r}\n"
@@ -139,7 +141,7 @@ def bootstrap(wheelhouse: Path) -> Path | None:
             exact.setdefault(parts[0], set()).update(versions)
     supported = tuple(
         version
-        for version in SUPPORTED_PYTHON
+        for version in WHEEL_PYTHON
         if all(version in group for group in exact.values())
     )
     check = f"import sys; assert sys.version_info[:2] in {supported!r}; import venv, ensurepip"
