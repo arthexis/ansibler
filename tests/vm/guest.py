@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -27,6 +28,7 @@ from collection.plugins.module_utils.lifecycle import (
 from collection.plugins.module_utils.publication import Release, entry, measure, publish, put
 from collection.plugins.module_utils.recovery import reconcile
 from collection.plugins.module_utils.scheduler import Authorization, Calendar, pause, resume
+from collection.plugins.module_utils.socket_fence import SocketSpec, quiesce
 from collection.plugins.module_utils.sqlite_cut import Cut, seal
 from collection.plugins.module_utils.unit_policy import UnitPolicy
 from collection.plugins.modules import sqlite_migrate as sql
@@ -1090,12 +1092,164 @@ def killed_window(executable: str) -> None:
     )
 
 
+class SocketFixture:
+    """Actual systemd socket-family observations, only inside the test guest."""
+
+    spec = SocketSpec("fixture-drive", "fixture-drive", True)
+
+    def __init__(self, state: Path) -> None:
+        require_guest()
+        self.state = state
+        self.socket = state / "drive.sock"
+        guard = f"[Unit]\nConditionPathExists=!{state}/fence\n"
+        self.socket_text = (
+            guard
+            + "[Socket]\nAccept=yes\nRemoveOnStop=yes\nMaxConnections=4\n"
+            + f"ListenStream={self.socket}\n"
+        )
+        self.template_text = (
+            guard
+            + "[Service]\nStandardInput=socket\nStandardOutput=socket\n"
+            + f"ExecStart=/usr/bin/python3 -B {__file__} socket-worker\nTimeoutStopSec=3\n"
+        )
+
+    def install(self) -> None:
+        require_guest()
+        self.state.mkdir()
+        (UNITS / self.spec.unit).write_text(self.socket_text)
+        (UNITS / "fixture-drive@.service").write_text(self.template_text)
+        ctl("daemon-reload")
+
+    def fence_intact(self) -> bool:
+        require_guest()
+        marker = self.state / "fence"
+        return marker.is_file() and not marker.is_symlink() and marker.stat().st_uid == 0
+
+    def _unit(self, unit: str, fragment: Path, expected: str) -> bool:
+        require_guest()
+        return (
+            not fragment.is_symlink()
+            and fragment.stat().st_uid == 0
+            and not fragment.stat().st_mode & 0o022
+            and fragment.read_text() == expected
+            and ctl("show", "-p", "FragmentPath", "--value", unit) == str(fragment)
+            and not ctl("show", "-p", "DropInPaths", "--value", unit)
+            and ctl("show", "-p", "NeedDaemonReload", "--value", unit) == "no"
+        )
+
+    def policy_matches(self, spec: SocketSpec) -> bool:
+        require_guest()
+        if spec != self.spec or not self._unit(spec.unit, UNITS / spec.unit, self.socket_text):
+            return False
+        if ctl("show", "-p", "Accept", "--value", spec.unit) != "yes":
+            return False
+        template = UNITS / "fixture-drive@.service"
+        return all(
+            self._unit(member, template, self.template_text) for member in self.members(spec)
+        )
+
+    def socket_state(self, spec: SocketSpec) -> str:
+        require_guest()
+        expect(spec == self.spec)
+        return active(spec.unit)
+
+    def members(self, spec: SocketSpec) -> tuple[str, ...]:
+        require_guest()
+        expect(spec == self.spec)
+        raw = ctl(
+            "list-units",
+            "--all",
+            "--type=service",
+            "--no-legend",
+            "--plain",
+            "--full",
+            "fixture-drive@*.service",
+        )
+        return spec.members(tuple(line.split()[0] for line in raw.splitlines() if line.strip()))
+
+    def stop(self, unit: str) -> None:
+        require_guest()
+        if unit != self.spec.unit:
+            self.spec.members((unit,))
+        ctl("stop", unit)
+
+    def inactive_empty(self, unit: str) -> bool:
+        require_guest()
+        if unit == self.spec.unit:
+            return active(unit) == "inactive"
+        self.spec.members((unit,))
+        if active(unit) != "inactive" or ctl("show", "-p", "MainPID", "--value", unit) != "0":
+            return False
+        group = ctl("show", "-p", "ControlGroup", "--value", unit)
+        if not group:
+            return True
+        path = Path(group)
+        if not path.is_absolute() or ".." in path.parts:
+            return False
+        events = Path("/sys/fs/cgroup") / str(path).lstrip("/") / "cgroup.events"
+        return not events.exists() or "populated 0" in events.read_text().splitlines()
+
+
+def socket_case() -> None:
+    require_guest()
+    reader = SocketFixture(ROOT / "socket-case")
+    reader.install()
+    ctl("start", reader.spec.unit)
+    expect(reader.socket_state(reader.spec) == "active")
+    clients = []
+    try:
+        for _ in range(2):
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            clients.append(client)
+            client.settimeout(5)
+            client.connect(str(reader.socket))
+            client.sendall(b"ping\n")
+            with client.makefile("rb") as response:
+                expect(response.readline() == b"ready\n")
+        members = reader.members(reader.spec)
+        expect(len(members) == 2 and all(active(unit) == "active" for unit in members))
+        marker = reader.state / "fence"
+        with marker.open("xb") as stream:
+            stream.write(b"fixture fence\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd = os.open(reader.state, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        result = quiesce(reader.spec, reader)
+        expect(result.was_active and result.observed_members == members)
+        expect(all(reader.inactive_empty(u) for u in members))
+        ctl("start", reader.spec.unit)
+        expect(reader.socket_state(reader.spec) == "inactive")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as blocked:
+            blocked.settimeout(1)
+            try:
+                blocked.connect(str(reader.socket))
+            except OSError:
+                pass
+            else:
+                raise RuntimeError("socket accepted after fence")
+        expect(reader.fence_intact())
+        print("ANSIBLER_VM socket two instances quiesced, ingress fenced", flush=True)
+    finally:
+        for client in clients:
+            client.close()
+
+
 def main() -> None:
     require_guest()
     import sys
 
     if len(sys.argv) > 1:
         unit = sys.argv[1]
+        if unit == "socket-worker":
+            expect(sys.stdin.buffer.readline() == b"ping\n")
+            sys.stdout.buffer.write(b"ready\n")
+            sys.stdout.buffer.flush()
+            sys.stdin.buffer.readline()
+            return
         if unit in ("recover", "rollback"):
             expect(len(sys.argv) == 5)
             console(unit, sys.argv[2], sys.argv[3], sys.argv[4])
@@ -1188,6 +1342,7 @@ def main() -> None:
     exercise("unhealthy", "unhealthy")
     exercise("deadline", "incomplete")
     calendar_case()
+    socket_case()
     for case in SQL_CASES:
         sql_case(case)
     child = os.fork()
