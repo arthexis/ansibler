@@ -36,6 +36,8 @@ class GuestIsolationTests(unittest.TestCase):
                     lambda: guest.record(state, "unused"),
                     lambda: guest.exercise("normal", "verified"),
                     guest.calendar_case,
+                    guest.socket_case,
+                    lambda: guest.SocketFixture(state),
                     lambda: guest.Database(state),
                     lambda: guest.sql_child(state, "seed", ""),
                     lambda: guest.sql_case("dbok"),
