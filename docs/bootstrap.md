@@ -43,6 +43,7 @@ ruff format --check src tests
 ruff check src tests
 mypy
 python -m unittest discover -s tests/unit -v
+python -m unittest discover -s tests/integration -v
 ansible-playbook -i localhost, --syntax-check ansible/install.yml
 ansible-lint --offline ansible/install.yml
 ansibler check ansible/ --json

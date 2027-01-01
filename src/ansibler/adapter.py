@@ -105,47 +105,33 @@ MODIFIERS = frozenset(
 )
 
 
-def _reserved_vars(value: Any) -> bool:
-    """Only direct variable bindings, including Ansible's list of mappings."""
+NODE_KEYS = {
+    "ansible_host",
+    "ansible_hostname",
+    "inventory_hostname",
+    "inventory_hostname_short",
+    "hostvars",
+}
+POLICY_KEYS = {
+    "timers",
+    "authority",
+    "services",
+    "stores",
+    "migrations",
+    "hooks",
+    "entrypoints",
+    "read_write_paths",
+    "ReadWritePaths",
+}
+
+
+def _binding_keys(value: object) -> set[str]:
+    """Follow list-of-mappings syntax, never descend into a bound value."""
     if isinstance(value, list):
-        return any(_reserved_vars(item) for item in value)
-    return isinstance(value, dict) and any(
-        isinstance(key, str) and key.startswith("ansible_") for key in value
-    )
-
-
-def _node_keys(value: Any) -> bool:
-    if isinstance(value, list):
-        return any(_node_keys(item) for item in value)
-    return isinstance(value, dict) and bool(
-        set(value)
-        & {
-            "ansible_host",
-            "ansible_hostname",
-            "inventory_hostname",
-            "inventory_hostname_short",
-            "hostvars",
-        }
-    )
-
-
-def _policy_keys(value: Any) -> bool:
-    if isinstance(value, list):
-        return any(_policy_keys(item) for item in value)
-    return isinstance(value, dict) and bool(
-        set(value)
-        & {
-            "timers",
-            "authority",
-            "services",
-            "stores",
-            "migrations",
-            "hooks",
-            "entrypoints",
-            "read_write_paths",
-            "ReadWritePaths",
-        }
-    )
+        return {key for item in value for key in _binding_keys(item)}
+    if isinstance(value, dict):
+        return {key for key in value if isinstance(key, str)}
+    return set()
 
 
 class _Reader:
@@ -159,7 +145,9 @@ class _Reader:
 
     def context(self, raw: Any, inherited: Context, *, play: bool = False) -> Context:
         # Record a modifier once at its declaration, even for bare expressions.
-        if _policy_keys(raw.get("vars")):
+        bindings = _binding_keys(raw.get("vars"))
+        selects_node = bool(bindings & NODE_KEYS)
+        if bindings & POLICY_KEYS:
             self.shadow = True
         local = []
         for key in raw:
@@ -171,8 +159,8 @@ class _Reader:
                 or (
                     key == "vars"
                     and (
-                        _reserved_vars(raw[key])
-                        or _node_keys(raw[key])
+                        any(name.startswith("ansible_") for name in bindings)
+                        or selects_node
                         or _dynamic(str(raw[key]))
                     )
                 )
@@ -194,7 +182,7 @@ class _Reader:
                         and raw[key] not in ("all", "localhost")
                         and not _dynamic(str(raw[key]))
                     )
-                    or (key == "vars" and _node_keys(raw[key]))
+                    or (key == "vars" and selects_node)
                     or key in ("when", "until", "delegate_to", "hosts")
                     and re.search(
                         r"\b(inventory_hostname(_short)?|ansible_hostname|ansible_host|hostvars)\b",
@@ -402,7 +390,9 @@ def parse(path: str, text: str, diagnostics: list[Diagnostic]) -> Artifact | Non
                 declaration = decode(data)
             except Invalid as exc:
                 declaration = str(exc)
-        shadow = reader.shadow or (kind == "variables" and _policy_keys(data))
+        shadow = reader.shadow or (
+            kind == "variables" and bool(_binding_keys(data) & POLICY_KEYS)
+        )
         return Artifact(
             path,
             kind,
