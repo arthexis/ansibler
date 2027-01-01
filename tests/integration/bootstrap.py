@@ -48,6 +48,7 @@ def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
     bundle = work / "bundle"
     bundle.mkdir()
     shutil.copy2(ROOT / "deploy.sh", bundle)
+    shutil.copytree(ROOT / "bootstrap", bundle / "bootstrap")
     shutil.copytree(ROOT / "ansible", bundle / "ansible")
     shutil.copytree(ROOT / "wheelhouse", bundle / "wheelhouse")
     (bundle / "dist").mkdir()
@@ -55,7 +56,13 @@ def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
     tools = work / "tools"
     tools.mkdir()
     (tools / "python3.12").symlink_to(Path(sys.executable).resolve())
+    journal = work / "journal-warnings"
+    logger = tools / "logger"
+    logger.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ANSIBLER_TEST_JOURNAL"\n')
+    logger.chmod(0o700)
     env = dict(os.environ, PATH=f"{tools}:/usr/bin:/bin")
+    env.pop("ANSIBLER_CONTROLLER_PYTHON", None)
+    env["ANSIBLER_TEST_JOURNAL"] = str(journal)
     assert shutil.which("ansibler", path=env["PATH"]) is None
     assert shutil.which("ansible-playbook", path=env["PATH"]) is None
     command = [str(bundle / "deploy.sh"), str(target)]
@@ -64,6 +71,17 @@ def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
         command, env=env, cwd=work, check=True, capture_output=True, text=True
     )
     assert "changed=0" in again.stdout, again.stdout
+    assert "isolated offline environment" in again.stderr, again.stderr
+    warnings = journal.read_text().splitlines()
+    assert len(warnings) == 2 and all("user.warning -t ansibler" in row for row in warnings)
+    assert all("bundled wheels temporarily" in row for row in warnings)
+    compatible = dict(env, ANSIBLER_CONTROLLER_PYTHON=sys.executable)
+    reused = subprocess.run(
+        command, env=compatible, cwd=work, check=True, capture_output=True, text=True
+    )
+    assert "compatible installed environment" in reused.stderr, reused.stderr
+    assert "changed=0" in reused.stdout, reused.stdout
+    assert journal.read_text().splitlines() == warnings
     subprocess.run([str(target / "venv/bin/ansibler"), "--version"], cwd=work, check=True)
 
 

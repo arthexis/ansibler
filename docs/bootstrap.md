@@ -10,8 +10,9 @@ runs Ansible, interprets Jinja or installs packages.
 1. Prepare a fresh wheelhouse with the reviewed runtime lock. Build the wheel and source distribution from the seed.
 2. Run the committed `deploy.sh` from the exported bundle on a disposable
    local target, with only Python 3.12 and its venv support. The launcher
-   installs the controller from the offline wheelhouse, then calls the
-   existing playbook. No prior Ansibler, Git checkout or network is needed.
+   reuses a compatible local Python 3.12 Ansible controller when present,
+   or installs a temporary controller from the offline wheelhouse; then calls
+   the existing playbook. No prior Ansibler, Git checkout or network is needed.
 3. Use that target's absolute CLI entry point to generate a fresh project.
 4. Compare the complete generated tree with the tracked `ansible/` tree.
    Regenerate twice. Paths, contents, inode numbers and modification times
@@ -66,3 +67,23 @@ The JSON output includes a template revision and ordered files.
 a symlink, a multi-link file, a non-regular file or changed bytes.
 Matching and created outputs have a null rule ID. Treat a conflict at
 the directory itself as blocking the whole scaffold.
+
+## Compatible controller reuse
+
+The standalone bundle ships `bootstrap/controller.sh` and
+`bootstrap/controller_probe.py`. The launcher checks the installed Ansible
+core and its active dependency closure against the bundle's existing exact
+lock using an isolated Python 3.12 interpreter. It checks the default Python
+first (or the operator's explicitly selected local
+`ANSIBLER_CONTROLLER_PYTHON`), and can recognize an absolute Python shebang
+from an installed `ansible-playbook` without executing the launcher. If no
+compatible interpreter is available, the existing hash-verified offline
+venv fallback remains. A private temporary HOME, config and bundled
+collections are used in both paths. No system package is installed or
+changed to make reuse work. This is local compatibility, not a new
+authorization layer. Only the consumer's own installed files persist.
+
+The fallback emits one local `user.warning` message via `logger` (tag
+`ansibler`) per invocation, recommending a compatible installed Ansible.
+If no local journal/syslog endpoint is available, the warning remains on
+stderr and deployment continues. Normal reuse emits no journal warning.
