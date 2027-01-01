@@ -1,6 +1,7 @@
 """Exercise a built wheel through the real local playbook and installed command."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,31 @@ def install_command(source: Path, wheel: Path, target: Path) -> list[str]:
     ]
 
 
+def verify_self_deploy(wheel: Path, work: Path, target: Path) -> None:
+    # An exported deployment bundle is sufficient: it has no Git checkout or
+    # source build environment. Only the base Python (no installed CLI) is exposed.
+    bundle = work / "bundle"
+    bundle.mkdir()
+    shutil.copy2(ROOT / "deploy.sh", bundle)
+    shutil.copytree(ROOT / "ansible", bundle / "ansible")
+    shutil.copytree(ROOT / "wheelhouse", bundle / "wheelhouse")
+    (bundle / "dist").mkdir()
+    shutil.copy2(wheel, bundle / "dist")
+    tools = work / "tools"
+    tools.mkdir()
+    (tools / "python3.12").symlink_to(Path(sys.executable).resolve())
+    env = dict(os.environ, PATH=f"{tools}:/usr/bin:/bin")
+    assert shutil.which("ansibler", path=env["PATH"]) is None
+    assert shutil.which("ansible-playbook", path=env["PATH"]) is None
+    command = [str(bundle / "deploy.sh"), str(target)]
+    subprocess.run(command, env=env, cwd=work, check=True)
+    again = subprocess.run(
+        command, env=env, cwd=work, check=True, capture_output=True, text=True
+    )
+    assert "changed=0" in again.stdout, again.stdout
+    subprocess.run([str(target / "venv/bin/ansibler"), "--version"], cwd=work, check=True)
+
+
 def verify(wheel: Path, work: Path) -> None:
     target = work / "private"
     play = install_command(ROOT, wheel, target)
@@ -53,9 +79,7 @@ def verify(wheel: Path, work: Path) -> None:
     )
     assert not (work / "outside").exists()
     link.unlink()
-    subprocess.run(play, cwd=work, check=True)
-    again = subprocess.run(play, cwd=work, check=True, capture_output=True, text=True)
-    assert "changed=0" in again.stdout, again.stdout
+    verify_self_deploy(wheel, work, target)
 
     first = work / "first"
     verify_generation(target, first)

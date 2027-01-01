@@ -8,7 +8,10 @@ the generator. The generator copies package resources as bytes and never
 runs Ansible, interprets Jinja or installs packages.
 
 1. Prepare a fresh wheelhouse with the reviewed runtime lock. Build the wheel and source distribution from the seed.
-2. Run the committed playbook on a disposable local target.
+2. Run the committed `deploy.sh` from the exported bundle on a disposable
+   local target, with only Python 3.12 and its venv support. The launcher
+   installs the controller from the offline wheelhouse, then calls the
+   existing playbook. No prior Ansibler, Git checkout or network is needed.
 3. Use that target's absolute CLI entry point to generate a fresh project.
 4. Compare the complete generated tree with the tracked `ansible/` tree.
    Regenerate twice. Paths, contents, inode numbers and modification times
@@ -51,7 +54,8 @@ python tests/integration/bootstrap.py dist/*.whl
 ```
 
 The integration test first exercises a rejected symlink target. It then
-installs twice, requires zero Ansible changes on the second pass and
+installs twice through `deploy.sh` from an exported bundle with neither the
+Ansibler nor the Ansible CLI on PATH, requires zero Ansible changes on the second pass and
 verifies the fixed point outside the checkout. Run it without Python
 optimization so its assertions are enabled.
 

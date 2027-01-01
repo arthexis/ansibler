@@ -51,6 +51,14 @@ jobs:
           ansible-lint --offline ansible/install.yml
           python tests/integration/bootstrap.py dist/*.whl
           git diff --exit-code -- ansible
+      - name: Package the tested standalone deployment bundle
+        run: tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh ansible/install.yml dist/*.whl wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ansibler-deploy-linux-x86_64
+          path: ${{ runner.temp }}/ansibler-deploy-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
   upstream-probe:
     runs-on: ubuntu-24.04

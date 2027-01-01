@@ -6,12 +6,14 @@ x86-64 with CPython 3.12 and ansible-core 2.19.5. The wheel lock targets
 this environment. Python 3.10 and 3.11 controllers remain unevaluated.
 Static checking requires no managed node or node upgrade.
 
-## Bootstrap from a clean checkout
+## Build the deployment bundle from a checkout
 
-Use a trusted checkout, an unprivileged account, Python with venv support
-and a private temporary directory. The dependency installation needs
-package index access. The playbook takes a wheel and its trusted offline dependency bundle and runs on
-localhost without privilege escalation.
+Use a trusted checkout, an unprivileged account and Python 3.12 with venv
+support. Preparing the bundle needs package index access; installation does
+not. The bundle contains `deploy.sh`, the committed `ansible/install.yml`,
+exactly one built wheel in `dist/`, and the hash-locked `wheelhouse/`.
+Pull request CI packages the tested bundle as the `ansibler-deploy-linux-x86_64`
+artifact; it is not a deployment or a published release.
 
 ```sh
 python3.12 -m venv .venv
@@ -20,17 +22,26 @@ python -m pip install -r requirements-ci.txt
 python -m build --no-isolation
 python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
 cp requirements-runtime.txt wheelhouse/
+deactivate
+```
+
+## Install from the prepared bundle
+
+Only Python 3.12 with venv support is required on the target. No installed
+Ansibler or Ansible CLI, Git checkout, GitHub or Watchtower is required.
+The launcher prepares a temporary Ansible controller using the local wheels
+and calls the committed playbook on localhost, without privilege escalation.
+
+```sh
 target="$(mktemp -d)"
-wheel="$(realpath dist/ansibler-0.8.0-py3-none-any.whl)"
-ansible-playbook -i localhost, ansible/install.yml \
-  -e "ansibler_wheelhouse=$PWD/wheelhouse" \
-  -e "ansibler_target=$target" -e "ansibler_wheel=$wheel"
+./deploy.sh "$target"
 cli="$target/venv/bin/ansibler"
 "$cli" --version
 "$cli" init . --check
 "$cli" check ansible/ --json
 ```
 
+Without a target argument, `./deploy.sh` uses `$HOME/.local/share/ansibler`.
 Use a fresh, trusted, mode 0700 directory outside the checkout for every
 distinct build. The playbook accepts a repeat install of the same wheel.
 Do not reuse a directory from another user or an untrusted build.
