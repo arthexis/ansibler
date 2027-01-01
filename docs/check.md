@@ -10,14 +10,13 @@ the tree are unsupported. Imports only link to discovered artifacts.
 
 ## Supported evidence
 
-* The pinned adapter uses Ansible Lint 25.12.0 FormattedYAML in YAML 1.1
+* The pinned adapter uses Ansible Lint 26.11.1 FormattedYAML in YAML 1.1
   mode with ruamel.yaml 0.19.1 and Ansible Lint Task.normalized_task
-  with ansible-core 2.19.5. Action validation must stay disabled to
+  with ansible-core 2.21.7. Action validation must stay disabled to
   avoid loading plugins. Upgrade the pins, hashes and boundary tests
-  together. These pins provide a lab baseline. Before onboarding the
-  first consumer, run the adapter fixtures, syntax checks and installed
-  self-check against a maintained ansible-core and Ansible Lint pair
-  on the controller. No managed node upgrade is required.
+  together. These pins provide the maintained controller baseline for Python 3.12.
+  Both the adapter fixtures, syntax checks and installed self-check
+  must pass for each future pin change. No managed node upgrade is required.
   These Python APIs can change between upstream releases.
 * One parse per file yields immutable artifacts, tasks and reference
   edges. Task arguments are stored as canonical JSON internally.
@@ -91,9 +90,10 @@ input option spellings and values.
 
 A separate controller CI job probes syntax, upstream lint, command
 documentation and task normalization with ansible-core 2.21.7 and
-Ansible Lint 26.11.1. Full installed CLI acceptance still uses the locked
-baseline. Promote a new pair only after running the full suite and
-reviewing regenerated wheel hashes.
+Ansible Lint 26.11.1. The isolated interface probe has now been
+promoted to the locked controller pair. Full installed CLI acceptance
+uses the same pins and exact wheel hashes; retain the independent probe
+for future upgrade comparisons.
 
 See [release v1](release.md) for cross-option diagnostics and opt-in phase checks.
 

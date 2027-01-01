@@ -2,8 +2,9 @@
 
 Ansibler generates consumer and installer scaffolds with `init` and checks
 local Ansible YAML with `check`. The supported controller is Ubuntu 24.04
-x86-64 with CPython 3.12 and ansible-core 2.19.5. The wheel lock targets
-this environment. Python 3.10 and 3.11 controllers remain unevaluated.
+x86-64 with CPython 3.12 and ansible-core 2.21.7. The wheel lock targets
+this environment. Python 3.10 and 3.11 controllers are unsupported.
+The maintained controller lineage and wheel hashes are updated together.
 Static checking requires no managed node or node upgrade.
 
 ## Build the deployment bundle from a checkout
@@ -29,8 +30,8 @@ deactivate
 
 Only Python 3.12 with venv support is required on the target. No installed
 Ansibler or Ansible CLI, Git checkout, GitHub or Watchtower is required.
-The launcher prepares a temporary Ansible controller using the local wheels
-and calls the committed playbook on localhost, without privilege escalation.
+The launcher reuses a compatible installed controller or prepares a temporary
+controller using the local wheels, then calls the committed playbook on localhost, without privilege escalation.
 
 ```sh
 target="$(mktemp -d)"

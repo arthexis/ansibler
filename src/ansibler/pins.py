@@ -1,1 +1,1 @@
-PINS = {"ansible-lint": "25.12.0", "ansible-core": "2.19.5", "ruamel.yaml": "0.19.1"}
+PINS = {"ansible-lint": "26.11.1", "ansible-core": "2.21.7", "ruamel.yaml": "0.19.1"}

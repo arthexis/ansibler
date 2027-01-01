@@ -8,7 +8,7 @@ version = "0.8.0"
 description = "Generate and check an isolated Ansible installation scaffold"
 requires-python = ">=3.12"
 
-dependencies = ["ansible-core==2.19.5", "ansible-lint==25.12.0", "ruamel.yaml==0.19.1", "cryptography==51.0.1"]
+dependencies = ["ansible-core==2.21.7", "ansible-lint==26.11.1", "ruamel.yaml==0.19.1", "cryptography==51.0.1"]
 
 [project.scripts]
 ansibler = "ansibler.cli:main"
