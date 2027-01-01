@@ -116,3 +116,14 @@ threaded TCG. A failed actual guest run is never retried with a different
 accelerator. Logs report container preparation, image creation, selected
 accelerator and guest runtime separately. All guest assertions and existing
 boot deadlines are retained.
+
+## Parallel bootstrap checks
+
+The original `bootstrap` check is a fail-closed join. One preparation job
+builds the product wheel and verifies the runtime lock, then publishes the
+CI wheel set and SHA-256 manifest bound to its exact checkout. Unit/static,
+integration, and native installer/fallback tests download that same input
+and run concurrently with their own offline environments. Their commands
+and assertions are retained. Only after every shard succeeds does the
+existing bootstrap gate publish the independently checked deployment
+bundle under its original artifact name.
