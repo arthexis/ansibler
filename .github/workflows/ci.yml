@@ -6,9 +6,9 @@ permissions:
   contents: read
 
 jobs:
-  bootstrap:
+  bootstrap-prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,11 +16,48 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Prepare tools
+      - name: Prepare the common wheel set once
         run: |
+          set -euo pipefail
+          python -m pip download --only-binary=:all: -r requirements-ci.txt -r requirements-django-test.txt -d ci-wheelhouse
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-ci.txt -r requirements-django-test.txt
-          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          .venv/bin/python -m pip install --isolated --no-index --only-binary=:all: --find-links ci-wheelhouse -r requirements-ci.txt -r requirements-django-test.txt
+          .venv/bin/python -m build --no-isolation
+          .venv/bin/python -m pip download --require-hashes --only-binary=:all: --no-index --find-links ci-wheelhouse -r requirements-runtime.txt -d wheelhouse
+          cp requirements-runtime.txt wheelhouse/
+          git rev-parse HEAD > BUILD.REVISION
+          find dist wheelhouse ci-wheelhouse -type f -print0 | sort -z | xargs -0 sha256sum > BUILD.SHA256
+          sha256sum --strict -c BUILD.SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ansibler-bootstrap-inputs
+          path: |
+            BUILD.REVISION
+            BUILD.SHA256
+            dist/
+            wheelhouse/
+            ci-wheelhouse/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  bootstrap-unit:
+    needs: bootstrap-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ansibler-bootstrap-inputs
+          path: .
+      - name: Install the verified common wheel set offline
+        run: bash tests/ci/install_verified_ci.sh
       - name: Check formatting and types
         run: |
           ruff format --check src tests collection/plugins bootstrap
@@ -30,13 +67,26 @@ jobs:
           ruff format --check extensions/gway/plugins
           ruff check extensions/gway/plugins
           mypy extensions/gway/plugins
-      - name: Build and exercise the wheel
-        run: |
-          python -m build --no-isolation
-          python -m pip download --require-hashes --only-binary=:all: -r requirements-runtime.txt -d wheelhouse
-          cp requirements-runtime.txt wheelhouse/
-          python -m pip install --no-index dist/*.whl
-          python -m unittest discover -s tests/unit -v
+      - name: Exercise all unit tests
+        run: python -m unittest discover -s tests/unit -v
+
+  bootstrap-integration:
+    needs: bootstrap-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ansibler-bootstrap-inputs
+          path: .
+      - name: Install the verified common wheel set offline
+        run: bash tests/ci/install_verified_ci.sh
       - name: Exercise installed policy CLI
         run: python -m unittest discover -s tests/integration -v
       - name: Scan the committed scaffold with the installed CLI
@@ -45,6 +95,24 @@ jobs:
           ansibler check tests/fixtures/deployment --json
       - name: Measure synthetic graph and installed scanner
         run: python tests/integration/baseline.py
+
+  bootstrap-native:
+    needs: bootstrap-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ansibler-bootstrap-inputs
+          path: .
+      - name: Install the verified common wheel set offline
+        run: bash tests/ci/install_verified_ci.sh
       - name: Verify playbook and fixed point
         run: |
           ansible-playbook -i localhost, --syntax-check ansible/install.yml
@@ -70,7 +138,47 @@ jobs:
           DOCKER
           docker run --rm --network none --cap-drop ALL ansibler-noble-controller python3.12 -B tests/integration/distribution_controller.py
       - name: Package the tested standalone deployment bundle
-        run: tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py ansible/install.yml dist/*.whl wheelhouse
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py ansible/install.yml dist/*.whl wheelhouse
+          (cd "$RUNNER_TEMP" && sha256sum ansibler-deploy-linux-x86_64.tar.gz > ansibler-deploy-linux-x86_64.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ansibler-deploy-candidate
+          path: |
+            ${{ runner.temp }}/ansibler-deploy-linux-x86_64.tar.gz
+            ${{ runner.temp }}/ansibler-deploy-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # Retain the existing check name as a fail-closed join for all former
+  # bootstrap checks. A failed/skipped shard must not produce a green gate.
+  bootstrap:
+    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all bootstrap shards
+        env:
+          PREPARE: ${{ needs.bootstrap-prepare.result }}
+          UNIT: ${{ needs.bootstrap-unit.result }}
+          INTEGRATION: ${{ needs.bootstrap-integration.result }}
+          NATIVE: ${{ needs.bootstrap-native.result }}
+        run: |
+          set -euo pipefail
+          test "$PREPARE" = success
+          test "$UNIT" = success
+          test "$INTEGRATION" = success
+          test "$NATIVE" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: ansibler-deploy-candidate
+          path: ${{ runner.temp }}
+      - name: Verify the exact tested candidate
+        working-directory: ${{ runner.temp }}
+        run: sha256sum --strict -c ansibler-deploy-linux-x86_64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: ansibler-deploy-linux-x86_64
