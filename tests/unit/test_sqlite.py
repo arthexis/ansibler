@@ -802,7 +802,7 @@ m.Preparation().run(sys.argv[1],sys.argv[2],"a"*32,"restore_backup",False,sys.ar
         manifest = package / "MANIFEST.json"
         for path, data in (
             (source, f"open({str(marker)!r},'w').close() # private-sentinel"),
-            (manifest, manifest.read_text().replace("0.8.0", "0.5.1")),
+            (manifest, manifest.read_text().replace("0.8.1", "0.5.1")),
         ):
             old = path.read_bytes()
             try:
