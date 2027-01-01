@@ -22,6 +22,7 @@ def schedule(release: Release) -> dict[str, object]:
         or release.authority.profile != "lab"
         or release.entrypoints
         or release.migrations
+        or release.sockets
         or not release.services
         or len(release.services) + len(release.timers) > 16
         or [(h.phase, h.path) for h in release.hooks]

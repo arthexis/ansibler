@@ -65,6 +65,14 @@ class Lab(unittest.TestCase):
         self.assertEqual(result.returncode, code, result)
         return dict(json.loads(result.stdout.splitlines()[-1]))
 
+    def test_socket_schema_cannot_enter_synthetic_executor(self) -> None:
+        self.path.write_text(
+            self.valid.replace("version: 2", "version: 3")
+            + "\nsockets: {api: {service: api, accept: true}}\n"
+        )
+        self.assertEqual(self.call("plan", code=1)["error"], "gate_or_execution_failed")
+        self.assertFalse(list(self.lab.iterdir()))
+
     def test_concurrent_apply(self) -> None:
         fd = os.open(self.lab, os.O_RDONLY | os.O_DIRECTORY)
         try:

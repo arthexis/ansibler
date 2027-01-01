@@ -1,4 +1,4 @@
-# Release declaration v1
+# Versioned release declaration
 
 Run `ansibler check tests/fixtures/deployment --json` with the installed
 wheel. The [synthetic example](../tests/fixtures/deployment/release.yml)
@@ -11,7 +11,7 @@ cross-option checks. That result provides no deployment approval.
 The checked-in bootstrap remains an ordinary project.
 
 The [consumer template](consumer.md) uses schema 2, which extends v1
-with timer and authority references. Both versions also accept stable
+with timer and authority references. Schema 3 adds socket activation declarations; all versions accept stable
 current/run.py and previous/run.py entrypoints.
 
 ## Closed schema
@@ -43,7 +43,7 @@ starting with a letter or digit. Quote values with YAML implicit types.
   outside their declared cut scope.
 * DEC002 rejects repeated list entries, duplicate hook roots, competing
   declaration sources and reserved top-level keys in variable files or
-  inline vars (services, stores, migrations, hooks, entrypoints,
+  inline vars (services, timers, sockets, stores, migrations, hooks, entrypoints,
   read_write_paths and ReadWritePaths). YAML002 covers duplicate keys.
   Inventory and arbitrary data structures are not inspected for equivalent
   policies. NODE001 flags literal host selection except all and localhost,
@@ -53,6 +53,37 @@ starting with a letter or digit. Quote values with YAML implicit types.
   PATH002 also accepts current/bin or previous/bin followed by one lowercase
   executable name using letters, hyphens or underscores. Keep revision
   identity internal. This checks declared strings only.
+
+## Socket activation (schema 3)
+
+Schema 3 requires all schema 2 keys plus a `sockets` resource mapping. Each
+entry has exactly `service` (a declared logical service) and `accept` (a
+literal boolean). For `accept: false`, a socket starts the referenced
+single service. For `accept: true`, the socket and service logical name
+must agree: `drive.socket` activates the default `drive@<instance>.service` family
+(not one singleton service). Alternate template mappings are not yet
+modeled. The actual unit path, ownership, effective socket policy, active
+instances and cgroups belong to the local runtime evidence, not static
+names. Unknown targets, nonboolean accept values or an ambiguous family
+fail DEP005. DEP006 always records missing socket/instance quiescence
+evidence. Existing v1/v2 declarations are unchanged and reject `sockets`.
+
+```yaml
+version: 3
+# Other schema 2 fields remain mandatory.
+services:
+  web: {needs: []}
+  drive: {needs: [web]}
+sockets:
+  drive: {service: drive, accept: true}
+```
+
+A database write obligation now includes each declared socket whose
+service is a writer. The runtime must inhibit those sockets and prove
+that every associated process has exited before backup or migration;
+static analysis is not authorization or evidence that a writer stopped.
+The old synthetic process launcher explicitly rejects socket declarations.
+No systemd commands or new runtime effect are enabled by this schema.
 
 ## Argument evidence and effect policy
 

@@ -64,6 +64,8 @@ example](../tests/fixtures/consumer/release.yml).
   quiescence still need proof. A reference does not establish that the
   declared writer list is complete.
 
+Schema 3 additionally supports [socket activation declarations](release.md#socket-activation-schema-3). The template remains schema 2 until a real socket lifecycle is implemented.
+
 The starter has no services, stores, executable migrations or entrypoints.
 Only declare resources that actually exist. Put migration entries in
 `ansible/migrations/<revision>/<store>/main.yml`. The three imports are

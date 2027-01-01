@@ -12,6 +12,7 @@ RULES = {
     "DEC001": "invalid release declaration or unsupported field",
     "DEC002": "duplicate resource, policy source or hook",
     "DEP003": "timer needs a declared service",
+    "DEP005": "socket needs a declared service and a supported activation mapping",
     "REF001": "authority path references must match declared stores",
     "DEP001": "missing service dependency",
     "DEP002": "cyclic service dependency",
@@ -91,6 +92,13 @@ def _runtime_checks(release: Release, origin: Span) -> Iterator[Diagnostic]:
             origin,
             "DEP004",
             "timer state and writer quiescence require runtime verification",
+            "unverified",
+        )
+    if release.sockets:
+        yield Diagnostic(
+            origin,
+            "DEP006",
+            "socket state, active template instances and writer quiescence require runtime verification",
             "unverified",
         )
     if release.migrations:

@@ -57,10 +57,17 @@ def fixture(
             },
             hooks={"pre_cut": [PRE], "cut": [], "post_cut": [POST]},
         )
-    if version == 2:
+    if version >= 2:
         data.update(
             authority={"profile": "lab", "paths": {"ledger": "db", "second": "other"}},
             timers={"tick": {"service": "worker"}, "unused": {"service": "api"}},
+        )
+    if version == 3:
+        data.update(
+            sockets={
+                "worker": {"service": "worker", "accept": True},
+                "api": {"service": "api", "accept": False},
+            }
         )
     baseline = Step(PRE, PIN, "inspect", Resource.STORE, "ledger", Effect.OBSERVE)
     authority = Authority(
@@ -91,7 +98,7 @@ def fixture(
 
 class LifecycleTests(unittest.TestCase):
     def test_policy_and_outstanding_evidence(self) -> None:
-        for version in (1, 2):
+        for version in (1, 2, 3):
             with (
                 self.subTest(version=version),
                 patch("subprocess.Popen", side_effect=AssertionError),
@@ -103,9 +110,18 @@ class LifecycleTests(unittest.TestCase):
                 (item,) = result.pending
                 self.assertEqual(item.store, authority.release.stores[0])
                 self.assertEqual(
-                    [t.name for t in item.timers], ["tick"] if version == 2 else []
+                    [t.name for t in item.timers], ["tick"] if version >= 2 else []
                 )
-                self.assertEqual(item.outstanding, (Evidence.READBACK, Evidence.RECOVERY))
+                self.assertEqual(
+                    [s.name for s in item.sockets], ["worker"] if version == 3 else []
+                )
+                expected = (Evidence.READBACK, Evidence.RECOVERY)
+                self.assertEqual(
+                    item.outstanding,
+                    (*expected, Evidence.SOCKET_QUIESCENCE) if version == 3 else expected,
+                )
+                if version == 3:
+                    self.assertIn("DEP006", {d.rule for d in result.policy_graph.diagnostics})
                 self.assertEqual(
                     (item.before.phase, item.write.phase, item.after.phase),
                     ("pre_cut", "cut", "post_cut"),

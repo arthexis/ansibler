@@ -114,6 +114,7 @@ NODE_KEYS = {
 }
 POLICY_KEYS = {
     "timers",
+    "sockets",
     "authority",
     "services",
     "stores",
