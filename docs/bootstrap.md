@@ -87,3 +87,21 @@ The fallback emits one local `user.warning` message via `logger` (tag
 `ansibler`) per invocation, recommending a compatible installed Ansible.
 If no local journal/syslog endpoint is available, the warning remains on
 stderr and deployment continues. Normal reuse emits no journal warning.
+
+### Distribution controller qualification
+
+The fallback diagnosis names missing Ansible, unsupported Python,
+incompatible core or dependencies, or probe failure, and reports the exact
+core version required by the bundle. Only fixed diagnostic categories are
+logged, never candidate paths or raw exception output. The native bundle CI
+also exercises the standard Ubuntu 24.04 (Noble) apt-managed 2.16 controller:
+this profile must be rejected and the same offline playbook must succeed
+twice with the second run unchanged. No system package is modified.
+
+Noble's stock controller is not a supported reuse profile. Debian Bookworm
+and the upstream 2.16 series are likewise not qualified. A newer controller
+must be qualified with its dependency closure and maintained source before
+changing the compatibility contract. The exact locked fallback and its
+existing reuse path stay unchanged by this qualification. See the
+[Ubuntu package record](https://packages.ubuntu.com/noble/ansible-core)
+and [upstream lifecycle matrix](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html).

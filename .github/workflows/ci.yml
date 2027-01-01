@@ -8,7 +8,7 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +52,23 @@ jobs:
           ansible-lint --offline ansible/install.yml
           python tests/integration/bootstrap.py dist/*.whl
           git diff --exit-code -- ansible
+      - name: Qualify fallback with the stock Ubuntu Noble controller
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/noble-deploy-export"
+          mkdir -p "$bundle/tests/integration"
+          cp -r deploy.sh bootstrap ansible dist wheelhouse "$bundle/"
+          cp tests/integration/distribution_controller.py "$bundle/tests/integration/"
+          docker build -t ansibler-noble-controller -f - "$bundle" <<'DOCKER'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && apt-get install -yq --no-install-recommends ansible-core python3.12-venv python3-packaging && apt clean
+          RUN useradd --uid 10001 --home-dir /lab --no-create-home fixture
+          COPY --chown=10001:10001 . /lab/
+          USER fixture
+          WORKDIR /lab
+          DOCKER
+          docker run --rm --network none --cap-drop ALL ansibler-noble-controller python3.12 -B tests/integration/distribution_controller.py
       - name: Package the tested standalone deployment bundle
         run: tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py ansible/install.yml dist/*.whl wheelhouse
       - uses: actions/upload-artifact@v4

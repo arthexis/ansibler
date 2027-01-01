@@ -27,7 +27,7 @@ class ControllerProbeTest(unittest.TestCase):
                     ],
                 ) as run,
             ):
-                self.assertEqual(controller_probe.probe(lock), second)
+                self.assertEqual(controller_probe.probe(lock), (second, ()))
                 self.assertEqual(run.call_count, 2)
                 self.assertEqual(run.call_args.args[0][:4], [str(second), "-I", "-B", "-c"])
             with (
@@ -37,7 +37,7 @@ class ControllerProbeTest(unittest.TestCase):
                     side_effect=subprocess.TimeoutExpired([], 15),
                 ),
             ):
-                self.assertIsNone(controller_probe.probe(lock))
+                self.assertEqual(controller_probe.probe(lock), (None, (14,)))
 
     def test_shell_launcher_not_interpreted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -52,3 +52,30 @@ class ControllerProbeTest(unittest.TestCase):
                 self.assertIn(
                     Path("/opt/approved/bin/python3.12"), controller_probe.candidates()
                 )
+
+    def test_reports_fixed_reason_codes_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / str(i) for i in range(5)]
+            for path in paths:
+                path.touch()
+            lock = Path(directory) / "lock"
+            lock.write_text("ansible-core==2.19.5 --hash=sha256:" + "a" * 64 + "\n")
+            with (
+                patch.object(controller_probe, "candidates", return_value=paths),
+                patch(
+                    "bootstrap.controller_probe.subprocess.run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], code) for code in (10, 11, 12, 13, 99)
+                    ],
+                ),
+            ):
+                self.assertEqual(controller_probe.probe(lock), (None, (10, 11, 12, 13, 14)))
+            self.assertEqual(
+                controller_probe.expected_profile(lock),
+                "Python 3.12, ansible-core 2.19.5 and locked active dependencies",
+            )
+            lock.write_text("ansible-core==arbitrary-output")
+            self.assertEqual(
+                controller_probe.expected_profile(lock),
+                "Python 3.12 and the bundle's exact controller lock",
+            )
