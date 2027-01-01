@@ -186,6 +186,29 @@ class LifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(InvalidEffect, "EFFECT005"):
                     analyze(fixture()[1], policy, {pin: raw}, refs)
 
+    def test_backup_resolves_store_and_socket_obligations(self) -> None:
+        descriptor = json.loads(RAW)
+        for op in descriptor["operations"]:
+            op["resource"] = "backup"
+            if op["effect"] == "write":
+                op["requires"] = ["fenced", "quiesced"]
+        raw = json.dumps(descriptor).encode()
+        pin = replace(PIN, sha256=hashlib.sha256(raw).hexdigest())
+        refs = {
+            k: v.replace(PIN.sha256.encode(), pin.sha256.encode()) for k, v in SELECTION.items()
+        }
+        authority, graph = fixture(version=3)
+        policy = replace(
+            authority,
+            steps=tuple(replace(s, pin=pin, kind=Resource.BACKUP) for s in authority.steps),
+        )
+        result = analyze(graph, policy, {pin: raw}, refs)
+        item = result.pending[0]
+        self.assertEqual(item.store, authority.release.stores[0])
+        self.assertEqual([t.name for t in item.timers], ["tick"])
+        self.assertEqual([s.name for s in item.sockets], ["worker"])
+        self.assertIn(Evidence.SOCKET_QUIESCENCE, item.outstanding)
+
     def test_implicit_cut_after_readback_is_unsupported(self) -> None:
         for version in (1, 2):
             with self.subTest(version=version):

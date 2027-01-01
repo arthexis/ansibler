@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "fqcn": "ansibler.gway.sqlite_snapshot",
+  "version": "0.3.0",
+  "operations": [
+    {"name": "plan", "resource": "backup", "effect": "observe", "phases": ["pre_cut", "cut"], "requires": [], "after": []},
+    {"name": "backup", "resource": "backup", "effect": "write", "phases": ["cut"], "requires": ["fenced", "quiesced"], "after": ["plan"]},
+    {"name": "verify", "resource": "backup", "effect": "observe", "phases": ["post_cut"], "requires": [], "after": []}
+  ]
+}

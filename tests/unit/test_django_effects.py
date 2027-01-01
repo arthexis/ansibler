@@ -28,3 +28,23 @@ class DjangoEffectTests(unittest.TestCase):
         self.assertEqual(
             set(migrate.requires), {Condition.FENCED, Condition.QUIESCED, Condition.BACKUP}
         )
+
+    def test_snapshot_is_fenced_but_requires_no_previous_backup(self) -> None:
+        descriptor = (
+            Path(__file__).resolve().parents[2]
+            / "extensions/gway/effects/sqlite_snapshot.v1.json"
+        ).read_bytes()
+        plan, backup, verify = reviewed(
+            Pin(
+                "ansibler.gway.sqlite_snapshot",
+                "0.3.0",
+                "1cee2f53d4854e0c8b6d22bc98c8ad993604063fe929f771169f741695e59150",
+            ),
+            descriptor,
+        )
+        self.assertEqual((plan.effect, verify.effect), (Effect.OBSERVE, Effect.OBSERVE))
+        self.assertEqual(backup.effect, Effect.WRITE)
+        self.assertEqual(backup.resource.value, "backup")
+        self.assertEqual(backup.phases, ("cut",))
+        self.assertEqual(backup.after, ("plan",))
+        self.assertEqual(set(backup.requires), {Condition.FENCED, Condition.QUIESCED})

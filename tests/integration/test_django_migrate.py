@@ -16,6 +16,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "ansibler.gway.django_migrate"
+SNAPSHOT = "ansibler.gway.sqlite_snapshot"
 
 INITIAL = """from django.db import migrations, models
 class Migration(migrations.Migration):
@@ -92,12 +93,12 @@ class DjangoMigrationTests(unittest.TestCase):
             "ansible-galaxy",
             "collection",
             "install",
-            "ansibler-gway-0.2.0.tar.gz",
+            "ansibler-gway-0.3.0.tar.gz",
             "--offline",
             "-p",
             str(self.root),
         )
-        self.command("ansible-doc", "-j", MODULE)
+        self.command("ansible-doc", "-j", MODULE, SNAPSHOT)
 
     def command(self, *args: str, cwd: Path | None = None, status: int = 0) -> str:
         proc = subprocess.run(
@@ -122,7 +123,12 @@ class DjangoMigrationTests(unittest.TestCase):
         return proc.stdout
 
     def play(
-        self, params: dict[str, Any] | None = None, *, check: bool = False, status: int = 0
+        self,
+        params: dict[str, Any] | None = None,
+        *,
+        check: bool = False,
+        status: int = 0,
+        module: str = MODULE,
     ) -> dict[str, Any]:
         path = self.root / "play.json"
         output = self.root / "result.json"
@@ -137,7 +143,7 @@ class DjangoMigrationTests(unittest.TestCase):
                         "vars": {"ansible_python_interpreter": sys.executable},
                         "tasks": [
                             {
-                                MODULE: params or self.params,
+                                module: params or self.params,
                                 "register": "out",
                                 "ignore_errors": True,
                                 "no_log": True,
@@ -173,6 +179,55 @@ class DjangoMigrationTests(unittest.TestCase):
             "expected_database_sha256": planned["database_sha256"],
             "backup": str(self.backup),
         }
+
+    def test_native_snapshot_and_migration(self) -> None:
+        before = self.database.read_bytes()
+        apply = self.pin()
+        params = {
+            "resource": self.params["resource"],
+            "database": str(self.database),
+            "backup": str(self.backup),
+            "lock": str(self.lock),
+            "expected_database_sha256": apply["expected_database_sha256"],
+            "operation": "backup",
+        }
+
+        def snapshot(**changes: Any) -> dict[str, Any]:
+            check = changes.pop("check", False)
+            status = changes.pop("status", 0)
+            return self.play({**params, **changes}, module=SNAPSHOT, check=check, status=status)
+
+        self.assertFalse(snapshot(operation="plan")["changed"])
+        self.assertTrue(snapshot(check=True)["changed"])
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(snapshot(operation="verify", status=1)["state"], "blocked")
+        self.assertEqual(
+            snapshot(expected_database_sha256="0" * 64, status=1)["state"], "blocked"
+        )
+        with self.lock.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(snapshot(status=1)["state"], "blocked")
+        sidecar = Path(str(self.database) + "-wal")
+        sidecar.touch(mode=0o600)
+        self.assertEqual(snapshot(status=1)["state"], "blocked")
+        sidecar.unlink()
+        self.assertFalse(self.backup.exists())
+        self.backup.write_bytes(b"partial")
+        self.backup.chmod(0o600)
+        self.assertEqual(snapshot(status=1)["state"], "blocked")
+        self.assertEqual(self.backup.read_bytes(), b"partial")
+        self.backup.unlink()
+        result = snapshot()
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["backup_sha256"], hashlib.sha256(before).hexdigest())
+        self.assertEqual(self.backup.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.backup.read_bytes(), before)
+        self.assertFalse(snapshot()["changed"])
+        self.assertEqual(self.play(apply)["state"], "migrated")
+        self.assertNotEqual(self.database.read_bytes(), before)
+        self.assertEqual(snapshot(operation="verify")["state"], "backup_verified")
+        self.assertEqual(snapshot(status=1)["state"], "blocked")
+        self.assertEqual(self.backup.read_bytes(), before)
 
     def test_real_plan_upgrade_idempotence_and_uncertain_failure(self) -> None:
         before = self.database.read_bytes()
