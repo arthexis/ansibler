@@ -14,6 +14,9 @@ if [ "$controller_source" = installed ]; then
     # Native execution retains the caller's signal and exit-code behavior.
     rm -rf -- "$work"
     trap - EXIT INT TERM
+    if [ -n "$controller_entrypoint" ]; then
+        exec "$controller" -I -B "$controller_entrypoint" "$@"
+    fi
     exec "$controller" -I -B -m ansible.cli.playbook "$@"
 fi
 "$controller" -I -B -m ansible.cli.playbook "$@"
