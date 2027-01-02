@@ -48,4 +48,28 @@ prepare_ansible_controller() {
             --find-links "$wheelhouse" -r "$lock"
     fi
     controller_version=$("$controller" -I -B -c 'import ansible; print(ansible.__version__)')
+    controller_entrypoint=
+    # Ansible 2.12 ships a distro CLI script, not a runnable playbook module.
+    # Only the explicitly qualified native Jammy pair can reach this branch.
+    case "$controller_source:$controller_version" in
+        installed:2.12.*)
+            if ! "$controller" -I -B -c '
+import os, stat, sys
+path = "/usr/bin/ansible-playbook"
+try:
+    info = os.stat(path)
+except OSError:
+    raise SystemExit(1) from None
+if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+        or info.st_mode & 0o022 or not os.access(path, os.X_OK)
+        or os.path.realpath(path) not in (path, "/usr/bin/ansible")
+        or os.path.realpath(sys.executable) != "/usr/bin/python3.10"):
+    raise SystemExit(1)
+'; then
+                printf '%s\n' 'Native Jammy playbook entrypoint unavailable or unverified.' >&2
+                return 1
+            fi
+            controller_entrypoint=/usr/bin/ansible-playbook
+            ;;
+    esac
 }
