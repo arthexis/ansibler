@@ -124,7 +124,7 @@ jobs:
       - name: Package the tested standalone deployment bundle
         run: |
           cd "$GITHUB_WORKSPACE"
-          tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py ansible/install.yml dist/*.whl wheelhouse
+          tar -czf "$RUNNER_TEMP/ansibler-deploy-linux-x86_64.tar.gz" deploy.sh bootstrap/controller.sh bootstrap/controller_probe.py bootstrap/run-playbook.sh bootstrap/run-timed-playbook.sh bootstrap/timed_playbook.py bootstrap/callback_plugins/ansibler_timing.py ansible/install.yml dist/*.whl wheelhouse
           (cd "$RUNNER_TEMP" && sha256sum ansibler-deploy-linux-x86_64.tar.gz > ansibler-deploy-linux-x86_64.tar.gz.sha256)
       - uses: actions/upload-artifact@v4
         with:
