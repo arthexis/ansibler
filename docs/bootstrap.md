@@ -174,6 +174,16 @@ qualifies, the existing offline mechanism requires a prepared hash-locked
 `wheelhouse/`; it never downloads dependencies or upgrades system packages.
 The current development/lint lock remains independent.
 
+For a consumer that has an existing Ubuntu 22.04 native-runtime contract,
+a checked-in `bootstrap/controller-profile` containing exactly
+`native-jammy-2.12` followed by a newline enables the additional native
+Python 3.10 / Ansible Core 2.12 compatibility pair. The normal 2.14+
+controller qualification and exact offline wheel pins remain unchanged.
+An unknown profile refuses selection; it is not an environment override.
+Use only with the consumer's own tested playbooks and existing lifecycle
+controls.
+
+
 
 ## Common deployment timing
 

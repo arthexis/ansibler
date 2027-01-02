@@ -134,3 +134,44 @@ class ControllerProbeTest(unittest.TestCase):
             ):
                 exec(controller_probe.CHECK, {})
             self.assertEqual(stopped.exception.code, 12)
+
+    def test_native_jammy_profile_is_explicit_and_narrow(self) -> None:
+        modules = {
+            name: types.ModuleType(name)
+            for name in ("ansible", "ansible.cli", "ansible.cli.playbook", "ansible.cli.galaxy")
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "controller-profile"
+            self.assertEqual(controller_probe.read_runtime_profile(marker), "standard")
+            marker.write_text("native-jammy-2.12\n")
+            profile = controller_probe.read_runtime_profile(marker)
+            for py, version, accepted in (
+                ((3, 10), "2.12.10", True),
+                ((3, 10), "2.12.0rc1", False),
+                ((3, 10), "2.11.9", False),
+                ((3, 10), "2.13.9", False),
+                ((3, 11), "2.12.10", False),
+                ((3, 11), "2.14.18", True),
+            ):
+                with (
+                    self.subTest(py=py, core=version),
+                    patch.dict(sys.modules, modules),
+                    patch("importlib.metadata.version", return_value=version),
+                    patch.object(sys, "version_info", py),
+                ):
+                    if accepted:
+                        exec(controller_probe.runtime_check(profile), {})
+                    else:
+                        with self.assertRaises(SystemExit):
+                            exec(controller_probe.runtime_check(profile), {})
+            with (
+                patch.dict(sys.modules, modules),
+                patch("importlib.metadata.version", return_value="2.12.10"),
+                patch.object(sys, "version_info", (3, 10)),
+                self.assertRaises(SystemExit),
+            ):
+                exec(controller_probe.CHECK, {})
+            for value in ("", "unknown\n", "native-jammy-2.12\nextra\n"):
+                marker.write_text(value)
+                with self.assertRaises(ValueError):
+                    controller_probe.read_runtime_profile(marker)
