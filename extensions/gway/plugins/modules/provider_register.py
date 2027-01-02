@@ -50,6 +50,9 @@ options:
     choices: [present, absent]
     required: true
     type: str
+  expected_event:
+    description: Optional event sequence for isolated automatic withdrawal; stale cleanup is a no-op.
+    type: int
   manifest:
     description: Complete typed v1 mapping for registration only.
     type: dict
@@ -200,6 +203,8 @@ class Registry:
         require(p.get("generation") is None)
         present = p["state"] == "present"
         require(present or p["state"] == "absent")
+        expected_event = p.get("expected_event")
+        require(expected_event is None or (not present and type(expected_event) is int and expected_event > 0))
         if present:
             require(isinstance(p["manifest"], dict) and "revision" in p["manifest"])
             payload = encode(p["manifest"], source)
@@ -211,19 +216,29 @@ class Registry:
             return dict(changed=False, state="unchecked", runtime_registered=False)
         operation, subject = ("register", "-") if present else ("unregister", source)
         self.pending = True
-        result = self.call([operation, subject, "--declaration-db", p["ledger"]], payload)
-        expected = {"source_id", "declaration_changed", "runtime_registered", "authority_changed"}
-        if present:
-            expected.add("revision")
+        arguments = [operation, subject, "--declaration-db", p["ledger"]]
+        if expected_event is not None:
+            arguments += ["--if-event", str(expected_event)]
+        result = self.call(arguments, payload)
+        expected = {"source_id", "declaration_changed", "runtime_registered", "authority_changed", "event_sequence"}
+        expected.add("revision" if present else "status")
         require(set(result) == expected)
         require(result["source_id"] == source)
         require(result["runtime_registered"] is False and result["authority_changed"] is False)
         require(type(result["declaration_changed"]) is bool)
+        event = result["event_sequence"]
+        require(event is None or (type(event) is int and event > 0))
         if present:
-            require(result["revision"] == p["manifest"]["revision"])
+            require(event is not None and result["revision"] == p["manifest"]["revision"])
+            state = "present"
+        else:
+            status = result["status"]
+            require(status in ("absent", "withdrawn", "stale"))
+            require(result["declaration_changed"] is (status == "withdrawn"))
+            state = "stale" if status == "stale" else "absent"
         self.pending = False
-        return dict(changed=result["declaration_changed"], state=p["state"],
-                    runtime_registered=False)
+        return dict(changed=result["declaration_changed"], state=state,
+                    event_sequence=event, runtime_registered=False)
 
     def run(self, check: bool) -> dict[str, object]:
         backend = self.params.get("backend", "rust_r9b")
@@ -232,6 +247,7 @@ class Registry:
             return self.run_declaration_fixture(check)
         require(not self.pending)
         p = self.params
+        require(p.get("expected_event") is None)
         require(os.geteuid() != 0)
         source = p["source_id"]
         require(bool(re.fullmatch("[a-z](?![a-z0-9_]*__)[a-z0-9_]{0,38}[a-z0-9]", source)))
@@ -281,6 +297,7 @@ def main() -> None:
             backend=dict(type="str", choices=["rust_r9b", "declaration_fixture"], default="rust_r9b"),
             ledger=dict(type="path", required=True),
             generation=dict(type="raw"),
+            expected_event=dict(type="raw"),
             source_id=dict(type="str", required=True),
             state=dict(type="str", choices=["present", "absent"], required=True),
             manifest=dict(type="raw", no_log=True),
