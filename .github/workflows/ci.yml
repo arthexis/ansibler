@@ -260,10 +260,55 @@ jobs:
           fi
           docker run --rm --network none --cap-drop ALL ansibler-native /usr/bin/python3 -B tests/integration/native_controller.py "$PROFILE"
 
+  bootstrap-native-jammy:
+    name: Native Jammy controller compatibility
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install distro controller in the disposable hosted runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ansible-core python3-packaging
+      - name: Qualify opt-in without changing the standard controller floor
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B -c 'import ansible, sys; assert sys.version_info[:2] == (3,10); assert ansible.__version__.startswith("2.12.")'
+          bundle=$(mktemp -d)
+          mkdir -p "$bundle/bootstrap"
+          cp bootstrap/controller.sh bootstrap/controller_probe.py bootstrap/run-playbook.sh "$bundle/bootstrap/"
+          export PATH=/usr/bin:/bin ANSIBLER_CONTROLLER_PYTHON=/usr/bin/python3
+          export ANSIBLE_LOCAL_TEMP="$bundle/ansible-tmp" ANSIBLE_REMOTE_TEMP="$bundle/remote-tmp"
+          if /usr/bin/python3 -I -B "$bundle/bootstrap/controller_probe.py" "$bundle/wheelhouse/requirements-runtime.txt"; then
+            echo "Standard profile must reject the legacy controller" >&2
+            exit 1
+          fi
+          printf '%s\n' native-jammy-2.12 > "$bundle/bootstrap/controller-profile"
+          /usr/bin/python3 -I -B "$bundle/bootstrap/controller_probe.py" "$bundle/wheelhouse/requirements-runtime.txt"
+          cat > "$bundle/fixture.yml" <<'YAML'
+          ---
+          - hosts: localhost
+            connection: local
+            gather_facts: false
+            tasks:
+              - name: Record inert controller rehearsal
+                ansible.builtin.copy:
+                  dest: "{{ playbook_dir }}/marker"
+                  content: "verified\n"
+                  mode: '0600'
+          YAML
+          "$bundle/bootstrap/run-playbook.sh" -i localhost, "$bundle/fixture.yml"
+          "$bundle/bootstrap/run-playbook.sh" -i localhost, "$bundle/fixture.yml" | tee "$bundle/repeat.log"
+          grep -Eq 'changed=0([[:space:]]|$)' "$bundle/repeat.log"
+          test "$(cat "$bundle/marker")" = verified
+
   # Retain the existing check name as a fail-closed join for all former
   # bootstrap checks. A failed/skipped shard must not produce a green gate.
   bootstrap:
-    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native, bootstrap-distribution, bootstrap-native-platforms]
+    needs: [bootstrap-prepare, bootstrap-unit, bootstrap-integration, bootstrap-native, bootstrap-distribution, bootstrap-native-platforms, bootstrap-native-jammy]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -276,6 +321,7 @@ jobs:
           NATIVE: ${{ needs.bootstrap-native.result }}
           DISTRIBUTION: ${{ needs.bootstrap-distribution.result }}
           NATIVE_PLATFORMS: ${{ needs.bootstrap-native-platforms.result }}
+          NATIVE_JAMMY: ${{ needs.bootstrap-native-jammy.result }}
         run: |
           set -euo pipefail
           test "$PREPARE" = success
@@ -284,6 +330,7 @@ jobs:
           test "$NATIVE" = success
           test "$DISTRIBUTION" = success
           test "$NATIVE_PLATFORMS" = success
+          test "$NATIVE_JAMMY" = success
       - uses: actions/download-artifact@v4
         with:
           name: ansibler-deploy-candidate
