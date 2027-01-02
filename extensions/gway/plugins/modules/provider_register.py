@@ -13,10 +13,11 @@ from typing import Any
 
 DOCUMENTATION = r"""
 module: provider_register
-short_description: Reconcile one local provider through a pinned R9b executable
+short_description: Reconcile a local provider through a pinned CLI
 description:
   - Requires a protected installation and an externally held publication fence.
-  - Check mode predicts public catalog changes. Private evidence is checked on apply.
+  - R9b check mode predicts catalog changes. Private evidence is checked on apply.
+  - The declaration_fixture backend exercises inert SQLite metadata only; it is not a runtime publisher.
 author: Ansibler contributors
 options:
   binary:
@@ -27,8 +28,13 @@ options:
     description: Independently pinned CLI digest.
     required: true
     type: str
+  backend:
+    description: Backend contract. The fixture backend changes only isolated declaration metadata.
+    choices: [rust_r9b, declaration_fixture]
+    default: rust_r9b
+    type: str
   ledger:
-    description: Explicit absolute existing ledger path.
+    description: Explicit absolute existing ledger or declaration fixture path.
     required: true
     type: path
   source_id:
@@ -36,14 +42,17 @@ options:
     required: true
     type: str
   generation:
-    description: Approved current generation for compare and swap.
-    required: true
+    description: Approved current generation; required for R9b only.
+    required: false
     type: int
   state:
     description: Desired registration state.
     choices: [present, absent]
     required: true
     type: str
+  expected_event:
+    description: Optional event sequence for isolated automatic withdrawal; stale cleanup is a no-op.
+    type: int
   manifest:
     description: Complete typed v1 mapping for registration only.
     type: dict
@@ -184,9 +193,74 @@ class Registry:
         require(data["changed"] is False)
         return self.head(data, "status")
 
+    def run_declaration_fixture(self, check: bool) -> dict[str, object]:
+        # Explicit lab adapter: no live publication or execution.
+        require(not self.pending and os.geteuid() != 0)
+        p = self.params
+        source = p["source_id"]
+        require(bool(re.fullmatch("[a-z](?![a-z0-9_]*__)[a-z0-9_]{0,38}[a-z0-9]", source)))
+        require(Path(p["ledger"]).resolve(strict=True) == Path(p["ledger"]))
+        require(p.get("generation") is None)
+        present = p["state"] == "present"
+        require(present or p["state"] == "absent")
+        expected_event = p.get("expected_event")
+        require(
+            expected_event is None
+            or (not present and type(expected_event) is int and expected_event > 0)
+        )
+        if present:
+            require(isinstance(p["manifest"], dict) and "revision" in p["manifest"])
+            payload = encode(p["manifest"], source)
+        else:
+            require(p.get("manifest") is None)
+            payload = b""
+        if check:
+            # No verified prediction of runtime state; never mutate in check mode.
+            return dict(changed=False, state="unchecked", runtime_registered=False)
+        operation, subject = ("register", "-") if present else ("unregister", source)
+        self.pending = True
+        arguments = [operation, subject, "--declaration-db", p["ledger"]]
+        if expected_event is not None:
+            arguments += ["--if-event", str(expected_event)]
+        result = self.call(arguments, payload)
+        expected = {
+            "source_id",
+            "declaration_changed",
+            "runtime_registered",
+            "authority_changed",
+            "event_sequence",
+        }
+        expected.add("revision" if present else "status")
+        require(set(result) == expected)
+        require(result["source_id"] == source)
+        require(result["runtime_registered"] is False and result["authority_changed"] is False)
+        require(type(result["declaration_changed"]) is bool)
+        event = result["event_sequence"]
+        require(event is None or (type(event) is int and event > 0))
+        if present:
+            require(event is not None and result["revision"] == p["manifest"]["revision"])
+            state = "present"
+        else:
+            status = result["status"]
+            require(status in ("absent", "withdrawn", "stale"))
+            require(result["declaration_changed"] is (status == "withdrawn"))
+            state = "stale" if status == "stale" else "absent"
+        self.pending = False
+        return dict(
+            changed=result["declaration_changed"],
+            state=state,
+            event_sequence=event,
+            runtime_registered=False,
+        )
+
     def run(self, check: bool) -> dict[str, object]:
+        backend = self.params.get("backend", "rust_r9b")
+        require(backend in ("rust_r9b", "declaration_fixture"))
+        if backend == "declaration_fixture":
+            return self.run_declaration_fixture(check)
         require(not self.pending)
         p = self.params
+        require(p.get("expected_event") is None)
         require(os.geteuid() != 0)
         source = p["source_id"]
         require(bool(re.fullmatch("[a-z](?![a-z0-9_]*__)[a-z0-9_]{0,38}[a-z0-9]", source)))
@@ -233,8 +307,12 @@ def main() -> None:
         argument_spec=dict(
             binary=dict(type="path", required=True),
             binary_sha256=dict(type="str", required=True),
+            backend=dict(
+                type="str", choices=["rust_r9b", "declaration_fixture"], default="rust_r9b"
+            ),
             ledger=dict(type="path", required=True),
-            generation=dict(type="raw", required=True),
+            generation=dict(type="raw"),
+            expected_event=dict(type="raw"),
             source_id=dict(type="str", required=True),
             state=dict(type="str", choices=["present", "absent"], required=True),
             manifest=dict(type="raw", no_log=True),
