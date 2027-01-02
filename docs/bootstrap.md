@@ -205,3 +205,5 @@ ambiguous observations report `unverified`, `null`. Check-mode observations
 never assert actual downtime. Later failure outside a verified handoff is
 reflected independently in the exit code. No task payload, argument, host
 name or secret enters the timing summary.
+
+The optional timing launcher can retain one already-open caller-owned regular lock descriptor through the controller process by setting `ANSIBLER_INHERITED_LOCK_FD` to its numeric file descriptor. It neither creates nor acquires a lock. With no descriptor set, nothing extra is inherited. The lock remains held for the controller lifetime even if the timing observer exits unexpectedly.
