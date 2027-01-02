@@ -173,3 +173,35 @@ reuse needs no product wheel or installed Ansibler. If no native controller
 qualifies, the existing offline mechanism requires a prepared hash-locked
 `wheelhouse/`; it never downloads dependencies or upgrades system packages.
 The current development/lint lock remains independent.
+
+
+## Common deployment timing
+
+Use the source-shipped `bootstrap/run-timed-playbook.sh` in a standalone
+local bundle instead of duplicating timing in the product launcher. It delegates
+to the same native-first `run-playbook.sh`; it does not choose deployment
+operations, authorize targets, acquire product locks or change playbook effects.
+Copy the runner, `timed_playbook.py` and `callback_plugins/ansibler_timing.py`
+alongside the existing controller bootstrap files at the same source revision.
+
+Mark the existing Ansible lifecycle tasks with `ansibler_phase_pre_cut`,
+`ansibler_phase_cut` and `ansibler_phase_post_cut`. Separately tag the real
+service stop request(s) `ansibler_critical_begin` and the final verified
+service-health task `ansibler_critical_healthy`. The beginning marker must
+report actual change only when a previously serving process was stopped;
+a skipped, unchanged or check-mode stop is not downtime. Use one ordered
+single-localhost playbook and place the health marker only after the product's
+actual health gate succeeds. Timings are observational, not proof beyond the
+consumer's verified service-health contract.
+
+The callback reports elapsed task time by declared phase (other tasks are
+unclassified). The wrapper prints entire monotonic elapsed time including
+controller selection and execution, actual exit status and a structured
+`ANSIBLER_TOTAL` receipt. `critical_ms` measures from beginning the successful
+changed stop task through the successful health task, not initial startup.
+Multiple separately verified windows are summed and counted. A skipped stop
+or first install reports `not_applicable`, `null`; unfinished, failed or
+ambiguous observations report `unverified`, `null`. Check-mode observations
+never assert actual downtime. Later failure outside a verified handoff is
+reflected independently in the exit code. No task payload, argument, host
+name or secret enters the timing summary.
