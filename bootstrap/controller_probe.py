@@ -19,13 +19,31 @@ SUPPORTED_PYTHON = ((3, 11), (3, 12), (3, 13))
 # The existing exact wheel closure still needs Python 3.12/3.13.
 WHEEL_PYTHON = ((3, 12), (3, 13))
 MINIMUM_RUNTIME_CORE = "2.14"
-CHECK = (
+_PROFILE_FILE = Path(__file__).with_name("controller-profile")
+_NATIVE_JAMMY = "native-jammy-2.12"
+
+
+def read_runtime_profile(path: Path) -> str:
+    """A checked-in bundle opt-in, not a runtime override supplied by an operator."""
+    try:
+        with path.open("rb") as stream:
+            value = stream.read(128)
+    except FileNotFoundError:
+        return "standard"
+    if value != (_NATIVE_JAMMY + "\n").encode("ascii"):
+        raise ValueError("unsupported native controller profile")
+    return _NATIVE_JAMMY
+
+
+_CHECK_BODY = (
     f"SUPPORTED_PYTHON = {SUPPORTED_PYTHON!r}\n"
     f"MINIMUM_RUNTIME_CORE = {MINIMUM_RUNTIME_CORE!r}\n"
     + r"""
 import importlib.metadata as metadata
 import sys
-if sys.version_info[:2] not in SUPPORTED_PYTHON:
+standard_python = sys.version_info[:2] in SUPPORTED_PYTHON
+jammy_python = ALLOW_JAMMY and sys.version_info[:2] == (3, 10)
+if not standard_python and not jammy_python:
     raise SystemExit(11)
 try:
     core = metadata.version("ansible-core")
@@ -36,7 +54,9 @@ try:
     version = Version(core)
 except (ImportError, ValueError):
     raise SystemExit(13) from None
-if version < Version(MINIMUM_RUNTIME_CORE) or version.is_prerelease or version.is_devrelease:
+standard_core = standard_python and version >= Version(MINIMUM_RUNTIME_CORE)
+jammy_core = jammy_python and version.release[:2] == (2, 12)
+if not (standard_core or jammy_core) or version.is_prerelease or version.is_devrelease:
     raise SystemExit(12)
 try:
     import ansible.cli.playbook
@@ -45,6 +65,15 @@ except (ImportError, OSError):
     raise SystemExit(13) from None
 """
 )
+
+
+def runtime_check(profile: str = "standard") -> str:
+    if profile not in ("standard", _NATIVE_JAMMY):
+        raise ValueError("unsupported native controller profile")
+    return f"ALLOW_JAMMY = {profile == _NATIVE_JAMMY!r}\n" + _CHECK_BODY
+
+
+CHECK = runtime_check()
 
 
 def candidates() -> list[Path]:
@@ -81,7 +110,7 @@ DIAGNOSTICS = {
 }
 
 
-def expected_profile(lock: Path) -> str:
+def expected_profile(lock: Path, profile: str = "standard") -> str:
     try:
         matches = re.findall(
             r"^ansible-core==([0-9]+\.[0-9]+\.[0-9]+)(?: --hash=sha256:[a-f0-9]{64})+$",
@@ -91,15 +120,16 @@ def expected_profile(lock: Path) -> str:
     except (OSError, UnicodeError):
         matches = []
     versions = "/".join(f"{major}.{minor}" for major, minor in SUPPORTED_PYTHON)
+    policy = f"Python {versions}, ansible-core >= {MINIMUM_RUNTIME_CORE}"
+    if profile == _NATIVE_JAMMY:
+        policy += " (or native Python 3.10 with ansible-core 2.12)"
     if len(matches) == 1:
-        return (
-            f"Python {versions}, ansible-core >= {MINIMUM_RUNTIME_CORE}; "
-            f"offline fallback pins ansible-core {matches[0]}"
-        )
-    return f"Python {versions}, ansible-core >= {MINIMUM_RUNTIME_CORE}; offline fallback uses the bundle lock"
+        return f"{policy}; offline fallback pins ansible-core {matches[0]}"
+    return f"{policy}; offline fallback uses the bundle lock"
 
 
-def probe(lock: Path) -> tuple[Path | None, tuple[int, ...]]:
+def probe(lock: Path, profile: str = "standard") -> tuple[Path | None, tuple[int, ...]]:
+    check = runtime_check(profile)
     reasons: set[int] = set()
     for candidate in candidates():
         try:
@@ -107,7 +137,7 @@ def probe(lock: Path) -> tuple[Path | None, tuple[int, ...]]:
                 reasons.add(10)
                 continue
             result = subprocess.run(
-                [str(candidate), "-I", "-B", "-c", CHECK, str(lock)],
+                [str(candidate), "-I", "-B", "-c", check, str(lock)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -172,10 +202,15 @@ def main() -> int:
     if len(sys.argv) != 2:
         return 2
     lock = Path(sys.argv[1]).absolute()
-    chosen, reasons = probe(lock)
+    try:
+        profile = read_runtime_profile(_PROFILE_FILE)
+    except (OSError, ValueError):
+        print("Invalid bundle native controller profile.")
+        return 2
+    chosen, reasons = probe(lock, profile)
     if chosen is None:
         detail = "; ".join(DIAGNOSTICS[reason] for reason in reasons)
-        print(f"{detail}. Required: {expected_profile(lock)}.")
+        print(f"{detail}. Required: {expected_profile(lock, profile)}.")
         return 1
     print(chosen)
     return 0
