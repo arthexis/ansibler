@@ -167,7 +167,7 @@ class ProviderTests(unittest.TestCase):
         self.params["manifest"]["revision"] = "b" * 40
         registry = Registry(self.params)
         receipt = dict(source_id="example", revision="b" * 40,
-                       declaration_changed=True, runtime_registered=False, authority_changed=False)
+                       declaration_changed=True, runtime_registered=False, authority_changed=False, event_sequence=1)
         with patch.object(registry, "call", return_value=receipt) as call:
             self.assertEqual(registry.run(True)["state"], "unchecked")
             call.assert_not_called()
@@ -176,22 +176,26 @@ class ProviderTests(unittest.TestCase):
             self.assertFalse(result["runtime_registered"])
             self.assertEqual(call.call_args.args[0],
                              ["register", "-", "--declaration-db", self.params["ledger"]])
-        self.params.update(state="absent", manifest=None)
+        self.params.update(state="absent", manifest=None, expected_event=1)
         withdrawn = dict(source_id="example", declaration_changed=False,
-                         runtime_registered=False, authority_changed=False)
+                         runtime_registered=False, authority_changed=False, event_sequence=None, status="absent")
         with patch.object(registry, "call", return_value=withdrawn) as call:
             self.assertFalse(registry.run(False)["changed"])
             self.assertEqual(call.call_args.args[0],
-                             ["unregister", "example", "--declaration-db", self.params["ledger"]])
+                             ["unregister", "example", "--declaration-db", self.params["ledger"], "--if-event", "1"])
+        stale = dict(source_id="example", declaration_changed=False, runtime_registered=False,
+                     authority_changed=False, event_sequence=2, status="stale")
+        with patch.object(registry, "call", return_value=stale):
+            self.assertEqual(registry.run(False)["state"], "stale")
 
     def test_declaration_fixture_refuses_runtime_or_ambiguous_receipt(self) -> None:
         self.params.update(backend="declaration_fixture", generation=None)
         self.params["manifest"]["revision"] = "b" * 40
         for result in (
             dict(source_id="example", revision="b" * 40, declaration_changed=True,
-                 runtime_registered=True, authority_changed=False),
+                 runtime_registered=True, authority_changed=False, event_sequence=1),
             dict(source_id="example", revision="b" * 40, declaration_changed=True,
-                 runtime_registered=False, authority_changed=True),
+                 runtime_registered=False, authority_changed=True, event_sequence=1),
         ):
             registry = Registry(self.params)
             with patch.object(registry, "call", return_value=result), self.assertRaises(ValueError):
