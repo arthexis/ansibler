@@ -137,3 +137,14 @@ controller obligations. The native Django migration plan and verification
 supply independent database checks, not an implicit authorization. The prior
 Django module descriptor remains version 0.2.0; collection archive 0.3.1
 changes the implementation, not its effects contract.
+
+## Read-only systemd observations (0.3.2)
+
+`ansibler.gway.systemd_observe` reads a fixed set of effective properties
+for explicitly named local service units in one systemctl show invocation.
+It rejects partial, duplicate or unexpected responses and reports
+`changed: false` in both normal and check mode. No wildcard discovery,
+arbitrary command execution, start, stop, reload or authorization is
+provided. Use it only with product-owned unit declarations and preserve
+the product's phase-specific rechecks and health checks; process identity
+can change immediately after an observation.
