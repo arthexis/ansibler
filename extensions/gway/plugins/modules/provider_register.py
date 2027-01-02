@@ -204,7 +204,10 @@ class Registry:
         present = p["state"] == "present"
         require(present or p["state"] == "absent")
         expected_event = p.get("expected_event")
-        require(expected_event is None or (not present and type(expected_event) is int and expected_event > 0))
+        require(
+            expected_event is None
+            or (not present and type(expected_event) is int and expected_event > 0)
+        )
         if present:
             require(isinstance(p["manifest"], dict) and "revision" in p["manifest"])
             payload = encode(p["manifest"], source)
@@ -220,7 +223,13 @@ class Registry:
         if expected_event is not None:
             arguments += ["--if-event", str(expected_event)]
         result = self.call(arguments, payload)
-        expected = {"source_id", "declaration_changed", "runtime_registered", "authority_changed", "event_sequence"}
+        expected = {
+            "source_id",
+            "declaration_changed",
+            "runtime_registered",
+            "authority_changed",
+            "event_sequence",
+        }
         expected.add("revision" if present else "status")
         require(set(result) == expected)
         require(result["source_id"] == source)
@@ -237,8 +246,12 @@ class Registry:
             require(result["declaration_changed"] is (status == "withdrawn"))
             state = "stale" if status == "stale" else "absent"
         self.pending = False
-        return dict(changed=result["declaration_changed"], state=state,
-                    event_sequence=event, runtime_registered=False)
+        return dict(
+            changed=result["declaration_changed"],
+            state=state,
+            event_sequence=event,
+            runtime_registered=False,
+        )
 
     def run(self, check: bool) -> dict[str, object]:
         backend = self.params.get("backend", "rust_r9b")
@@ -294,7 +307,9 @@ def main() -> None:
         argument_spec=dict(
             binary=dict(type="path", required=True),
             binary_sha256=dict(type="str", required=True),
-            backend=dict(type="str", choices=["rust_r9b", "declaration_fixture"], default="rust_r9b"),
+            backend=dict(
+                type="str", choices=["rust_r9b", "declaration_fixture"], default="rust_r9b"
+            ),
             ledger=dict(type="path", required=True),
             generation=dict(type="raw"),
             expected_event=dict(type="raw"),
