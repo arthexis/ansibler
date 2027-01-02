@@ -38,4 +38,8 @@ fi
 # Creating the default directory is the only local setup outside Ansible.
 [ -d "$target" ] || mkdir -p -- "$target"
 vars=$("$controller" -I -c 'import json,sys; print(json.dumps(dict(zip(("ansibler_target", "ansibler_wheel", "ansibler_wheelhouse", "ansibler_target_python"),sys.argv[1:],strict=True))))' "$target" "$wheel" "$root/wheelhouse" "$target_python")
-"$controller" -I -B -m ansible.cli.playbook -i localhost, "$root/ansible/install.yml" -e "$vars"
+if [ -n "$controller_entrypoint" ]; then
+    "$controller" -I -B "$controller_entrypoint" -i localhost, "$root/ansible/install.yml" -e "$vars"
+else
+    "$controller" -I -B -m ansible.cli.playbook -i localhost, "$root/ansible/install.yml" -e "$vars"
+fi
