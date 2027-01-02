@@ -115,6 +115,16 @@ def _batch(core_version: str, collection: str, modules: tuple[str, ...]) -> Cata
                 replace(option, kind="debug_message") if option.name == "msg" else option
                 for option in options
             )
+        if name == "ansible.builtin.include_tasks":
+            # Pinned TaskInclude.check_options requires a dict for apply,
+            # despite ansible-doc reporting str. This validates shape only;
+            # inherited task keywords and their effects remain unverified.
+            options = tuple(
+                replace(option, kind="task_keyword_mapping")
+                if option.name == "apply"
+                else option
+                for option in options
+            )
         result[name] = options
     return MappingProxyType(result)
 

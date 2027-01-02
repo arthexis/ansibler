@@ -93,6 +93,26 @@ class ContractTests(unittest.TestCase):
             [d.rule for d in rejected.diagnostics if d.level == "error"], ["MOD004"]
         )
 
+    def test_include_tasks_apply_mapping_remains_unverified(self) -> None:
+        result = self.check("""- ansible.builtin.include_tasks:
+    file: shared.yml
+    apply: {become: true, tags: [maintenance]}
+""")
+        self.assertFalse([d for d in result.diagnostics if d.level == "error"])
+        self.assertTrue(
+            any(d.rule == "MOD007" and "(apply)" in d.message for d in result.diagnostics)
+        )
+        for invalid in ("text", "[become]", "true"):
+            with self.subTest(invalid=invalid):
+                result = self.check(
+                    "- ansible.builtin.include_tasks: {file: shared.yml, apply: "
+                    + invalid
+                    + "}"
+                )
+                self.assertEqual(
+                    [d.rule for d in result.diagnostics if d.level == "error"], ["MOD004"]
+                )
+
     def test_literal_errors(self) -> None:
         for spec, rule in [
             ("stat: {path: /a, name: /b}", "MOD006"),

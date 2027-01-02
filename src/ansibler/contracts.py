@@ -17,6 +17,8 @@ def _type_issue(kind: str | None, value: object) -> str | None:
         return None  # TASK002 already records the unresolved argument.
     if kind == "debug_message":
         return None  # Catalog assigns this only to trusted builtin debug.msg.
+    if kind == "task_keyword_mapping":
+        return "MOD007" if isinstance(value, dict) else "MOD004"
     if kind in (None, "raw") or value is None:
         return "MOD007"
     if kind == "list":

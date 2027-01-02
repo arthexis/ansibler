@@ -199,7 +199,17 @@ else:
         )
         self.assertEqual(
             [d["rule"] for d in result["diagnostics"] if d["level"] == "error"],
-            ["YAML001", "PATH001", "MOD004", "MOD004", "MOD004"],
+            ["YAML001", "PATH001", "MOD004", "MOD004"],
+        )
+        # include_tasks.apply is a valid mapping, but inherited task keywords
+        # and their effects cannot be established from static shape alone.
+        self.assertEqual(
+            [
+                (d["rule"], d["level"])
+                for d in result["diagnostics"]
+                if d["message"].endswith("(apply)")
+            ],
+            [("MOD007", "unverified")],
         )
         shutil.copytree(fixtures / "consumer", self.root / "ansible")
         check = ["ansibler", "check", str(self.root), "-j"]
